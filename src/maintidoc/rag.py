@@ -4,6 +4,7 @@ RAG simple : question -> Chroma (par type) -> prompt -> Qwen via Ollama.
 Pas d'agent, pas de LangChain. Sert de baseline avant l'agentique.
 """
 import json
+import re
 import urllib.request
 
 import chromadb
@@ -18,7 +19,11 @@ from maintidoc.config import (
 # ---------- Retrieval ----------
 
 def _query_by_type(coll, question: str, content_type: str, n: int) -> list[dict]:
-    """Interroge Chroma en filtrant sur content_type. Retourne une liste de hits."""
+    """Interroge Chroma avec une recherche hybride sémantique + lexicale.
+
+    La recherche lexicale est importante pour les références techniques telles
+    que ``ADH 140`` que l'embedding seul peut classer derrière un autre tableau.
+    """
     try:
         res = coll.query(
             query_texts=[question],
@@ -29,18 +34,49 @@ def _query_by_type(coll, question: str, content_type: str, n: int) -> list[dict]
         print(f"[warn] query {content_type}: {e}")
         return []
 
-    hits = []
+    semantic_hits = []
     if not res["ids"] or not res["ids"][0]:
-        return hits
+        return semantic_hits
     for i in range(len(res["ids"][0])):
-        hits.append({
+        semantic_hits.append({
             "id": res["ids"][0][i],
             "distance": res["distances"][0][i],
             "metadata": res["metadatas"][0][i] or {},
             "text": res["documents"][0][i] or "",
             "content_type": content_type,
         })
-    return hits
+
+    # Compléter le classement avec les correspondances exactes. Les nombres et
+    # références alphanumériques sont particulièrement discriminants.
+    tokens = [t.lower() for t in re.findall(r"[\w]+", question, flags=re.UNICODE)
+              if len(t) >= 3]
+    lexical_hits = []
+    try:
+        rows = coll.get(
+            where={"content_type": content_type},
+            include=["documents", "metadatas"],
+        )
+        for doc_id, document, metadata in zip(
+            rows.get("ids", []), rows.get("documents", []), rows.get("metadatas", [])
+        ):
+            lowered = (document or "").lower()
+            matched = {token for token in tokens if token in lowered}
+            if matched:
+                lexical_hits.append((len(matched), {
+                    "id": doc_id,
+                    "distance": 0.0,
+                    "metadata": metadata or {},
+                    "text": document or "",
+                    "content_type": content_type,
+                }))
+    except Exception as e:
+        print(f"[warn] lexical query {content_type}: {e}")
+
+    lexical_hits.sort(key=lambda item: item[0], reverse=True)
+    merged = [hit for _, hit in lexical_hits]
+    known_ids = {hit["id"] for hit in merged}
+    merged.extend(hit for hit in semantic_hits if hit["id"] not in known_ids)
+    return merged[:n]
 
 
 def retrieve(question: str, n_text: int = 6, n_table: int = 2, n_img: int = 2) -> list[dict]:

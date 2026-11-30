@@ -1,5 +1,6 @@
 # app/streamlit_app.py
 """Parcours terrain : PDF → extraction → indexation → photo → OCR → question sourcée."""
+import re
 import sys
 from pathlib import Path
 
@@ -74,13 +75,26 @@ def run_indexing() -> bool:
 
 # ---------- Affichage d'une réponse ----------
 
-def render_sources(tool_calls, question: str):
-    """Affiche les outils appelés et, si possible, les images pertinentes."""
-    if not tool_calls:
+def render_sources(tool_calls, question: str, tool_results=None):
+    """Affiche les outils, leurs résultats sourcés et les images pertinentes."""
+    tool_results = tool_results or []
+    if not tool_calls and not tool_results:
         return
-    with st.expander("🔧 Outils appelés par l'agent", expanded=False):
+    with st.expander("🔧 Outils et sources consultés", expanded=False):
         for tc in tool_calls:
             st.markdown(f"- **`{tc['name']}`** — `{tc['args']}`")
+
+        for result in tool_results:
+            st.markdown(f"#### {result['name']}")
+            st.markdown(result["content"])
+
+            # Les outils CLIP renvoient les chemins exacts après « chemin: ».
+            # Afficher ces fichiers permet de vérifier visuellement le résultat.
+            paths = re.findall(r"chemin:\s*(.+)", result["content"])
+            for raw_path in paths:
+                path = Path(raw_path.strip())
+                if path.exists():
+                    st.image(str(path), caption=path.name, width=320)
 
     # Si un outil CLIP a été utilisé, afficher les images
     if any(tc["name"] == "search_clip" for tc in tool_calls):
@@ -118,7 +132,9 @@ def render_message(msg: dict):
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
         if msg["role"] == "assistant" and msg.get("tool_calls"):
-            render_sources(msg["tool_calls"], msg.get("question", ""))
+            render_sources(
+                msg["tool_calls"], msg.get("question", ""), msg.get("tool_results", [])
+            )
 
 
 def render_visual_context(photo):
@@ -219,6 +235,7 @@ def main():
                     result = agent_answer(question, photo_path=photo_path)
                     answer_text = result["answer"]
                     tool_calls = result.get("tool_calls", [])
+                    tool_results = result.get("tool_results", [])
                 except Exception as e:
                     st.error(f"Erreur agent : {e}")
                     # Fallback : RAG simple
@@ -227,18 +244,21 @@ def main():
                         r = rag_answer(question)
                         answer_text = r["answer"]
                         tool_calls = []
+                        tool_results = []
                     except Exception as e2:
                         answer_text = f"Erreur : {e2}"
                         tool_calls = []
+                        tool_results = []
 
             st.markdown(answer_text)
             if tool_calls:
-                render_sources(tool_calls, question)
+                render_sources(tool_calls, question, tool_results)
 
         st.session_state.messages.append({
             "role": "assistant",
             "content": answer_text,
             "tool_calls": tool_calls,
+            "tool_results": tool_results,
             "question": question,
             "ocr_text": result.get("ocr_text", st.session_state.ocr_text) if 'result' in locals() else st.session_state.ocr_text,
         })
