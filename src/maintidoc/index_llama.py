@@ -19,6 +19,7 @@ from maintidoc.config import (
     EXTRACTED, CHROMA_DIR,
     COLLECTION_TEXT, COLLECTION_IMAGES,
     EMBED_MODEL_TEXT, CLIP_MODEL,
+    resolve_path, to_relative,
 )
 
 
@@ -51,7 +52,7 @@ def build_documents(extracted: dict) -> list[Document]:
             metadata={
                 "content_type": "image_description",
                 "page": img["page"],
-                "image_path": img["image_path"],
+                "image_path": to_relative(img["image_path"]),
             },
         ))
 
@@ -74,11 +75,12 @@ def build_text_index() -> VectorStoreIndex:
         client.delete_collection(COLLECTION_TEXT)
     except Exception:
         pass
-    # ← LE CHANGEMENT : créer avec la MÊME EF que l'agent
+    # Même fonction d'embedding que celle utilisée à la recherche (rag.py / agent.py).
     embed_fn = SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL_TEXT)
     chroma_collection = client.create_collection(
         COLLECTION_TEXT,
         embedding_function=embed_fn,
+        metadata={"hnsw:space": "cosine"},
     )
 
     vector_store = ChromaVectorStore(chroma_collection=chroma_collection)
@@ -119,7 +121,7 @@ def build_images_collection() -> None:
     clip = SentenceTransformer(CLIP_MODEL)
     ids, embs, metas = [], [], []
     for j, img in enumerate(images):
-        path = Path(img["image_path"])
+        path = resolve_path(img["image_path"])
         if not path.exists():
             continue
         pil = Image.open(path).convert("RGB")
@@ -128,7 +130,7 @@ def build_images_collection() -> None:
         embs.append(emb)
         metas.append({
             "page": img["page"],
-            "image_path": img["image_path"],
+            "image_path": to_relative(img["image_path"]),
             "description": img.get("description", ""),
         })
     if ids:

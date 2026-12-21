@@ -9,3 +9,12 @@ data/*
 
 # Virtual environments
 .venv
+
+# Secrets locaux
+.env
+
+# Index vectoriel (régénéré par `maintidoc.main index`)
+chroma_db/
+
+# Cache uv local
+.uv-cache/

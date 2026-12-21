@@ -1,8 +1,8 @@
-# MaintiDoc — partie 1
+# MaintiDoc — RAG multimodal et orchestration multi-agent
 
 MaintiDoc est un assistant documentaire multimodal destiné aux techniciens de maintenance. Cette version couvre le pipeline de la partie 1 : chargement d'un PDF, extraction du contenu, indexation, recherche et génération d'une réponse avec références.
 
-Le système ne pilote aucun équipement et ne remplace pas un technicien habilité.
+Le système ne pilote aucun équipement et ne remplace pas un technicien habilité. L'étape 3 ajoute un workflow multi-agent contrôlé sans modifier le périmètre documentaire de la partie 1.
 
 ## Fonctionnalités réalisées
 
@@ -38,8 +38,18 @@ Question/photo -> recherche -> contexte sourcé -> Qwen via Ollama
 
 ```powershell
 uv sync
+
+# Secret de signature des approbations (obligatoire, jamais commité)
+Copy-Item .env.example .env
+uv run python -c "import secrets; print(secrets.token_urlsafe(48))"
+# -> coller la valeur dans .env : MAINTIDOC_APPROVAL_SECRET=...
+
+uv run python -m maintidoc.main extract   # si data/extracted.json est absent
+uv run python -m maintidoc.main index     # reconstruit chroma_db/ (non versionné)
 uv run streamlit run app/streamlit_app.py
 ```
+
+`chroma_db/` n'est plus suivi par Git : l'index est régénéré localement avec la commande `index`.
 
 Ouvrir ensuite `http://localhost:8501`.
 
@@ -56,13 +66,13 @@ Commandes CLI :
 
 ```powershell
 uv run python -m maintidoc.main extract
-uv run python -m maintidoc.main index-llama
-uv run python -m maintidoc.main agent "What is the Transformer architecture?"
+uv run python -m maintidoc.main index
+uv run python -m maintidoc.main agent "Quelle est la puissance de la pompe ADH 140 ?"
 ```
 
 ## Vérifications effectuées
 
-Vérifications réalisées le 29 novembre 2026 sur l'état du dépôt :
+Vérifications relancées le 10 décembre 2026 sur l'état du dépôt :
 
 | Vérification | Résultat |
 |---|---|
@@ -77,7 +87,7 @@ Vérifications réalisées le 29 novembre 2026 sur l'état du dépôt :
 | Base ChromaDB persistante | OK — `chroma_db/chroma.sqlite3` présente |
 | Composants LlamaIndex, CLIP, Streamlit, Ollama et LangChain présents | OK |
 | Compilation Python | OK |
-| Suite complète de validation | **19/19 contrôles réussis** |
+| Suite standard de validation | **12/12 contrôles réussis** |
 
 Le rapport détaillé généré par les tests est disponible dans [`TEST_REPORT.md`](TEST_REPORT.md).
 
@@ -111,4 +121,57 @@ L'énoncé propose PGVector/PostgreSQL. Cette version utilise ChromaDB comme bas
 
 ## Périmètre
 
-Cette version ne comprend pas le fine-tuning, MCP, l'historique des interventions, la création de tickets, la validation humaine, Telegram/Discord, la sécurité avancée ni le déploiement. Ces éléments ne font pas partie de la validation actuelle de la partie 1.
+La partie 1 reste disponible telle quelle. L'étape 3 ajoute maintenant :
+
+- un orchestrateur LangGraph et deux sous-graphes spécialisés ;
+- un agent dépanneur qui utilise le RAG multimodal comme outil ;
+- un agent vérificateur de garantie avec son propre ToolNode ;
+- un serveur et un client MCP en Streamable HTTP, avec `stdio` pour les tests ;
+- quatre outils MCP, dont la recherche documentaire multimodale ;
+- la consultation de l'historique et des tickets ouverts ;
+- la génération d'un brouillon de ticket ;
+- une interruption pour approbation humaine ;
+- un jeton lié à l'utilisateur et au contenu exact ;
+- les permissions serveur et l'idempotence.
+
+La conception détaillée se trouve dans [`docs/STAGE3_WORKFLOW.md`](docs/STAGE3_WORKFLOW.md).
+
+Tests de l'étape 3 :
+
+```powershell
+uv run python -m unittest tests.test_stage3 tests.test_streamlit_ui -v
+```
+
+Rapport : [`STAGE3_TEST_REPORT.md`](STAGE3_TEST_REPORT.md).
+
+Démonstration CLI complète :
+
+```powershell
+uv run python scripts/demo_stage3.py --approve
+```
+
+Le fine-tuning, Telegram/Discord et le déploiement restent hors du périmètre actuel.
+
+
+1. Question sur le texte
+Les pompes ADH peuvent-elles être utilisées dans des atmosphères explosives ?
+Résultat attendu : non, avec une référence à la page 4.
+
+
+2. Question sur un tableau technique
+Quelle est la puissance en kW de la pompe ADH 140 ?
+Résultat attendu : 3,0 kW, avec le tableau de la page 9.
+
+
+3. Question sur le calendrier de maintenance
+À quelle fréquence faut-il nettoyer l’intérieur de la pompe et remplacer le joint rotatif ?
+Résultat attendu :
+- nettoyage intérieur : toutes les 5 000 heures ;
+- remplacement du joint rotatif : toutes les 10 000 heures ;
+- référence au tableau de la page 20.
+
+
+5. Question avec une image
+
+Compare cette photo aux images du manuel. Quelle est l’image correspondante et à quelle page se trouve-t-elle ?
+Résultat attendu : correspondance avec l’image de la page 6, affichage de l’image et référence [Source 1].

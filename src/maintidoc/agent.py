@@ -187,22 +187,21 @@ def _select_initial_tool(question: str, photo_path: str | None = None):
     return search_text, {"query": question}
 
 
-def _add_missing_citations(answer_text: str, has_sources: bool) -> str:
-    """Ajoute une référence à chaque phrase factuelle qui en est dépourvue."""
-    refusal = "je ne trouve pas cette information dans le document"
-    if not has_sources or refusal in answer_text.lower():
-        return answer_text
+def _find_uncited_sentences(answer_text: str) -> list[str]:
+    """Liste les phrases factuelles sans référence [Source N].
 
+    On ne fabrique jamais de citation : une phrase non sourcée est signalée
+    (et affichée comme telle), pas maquillée avec une référence arbitraire.
+    """
+    refusal = "je ne trouve pas cette information dans le document"
+    if refusal in answer_text.lower():
+        return []
     citation = re.compile(r"\[Source\s+\d+[^\]]*\]", re.IGNORECASE)
-    parts = re.split(r"(?<=[.!?])\s+", answer_text.strip())
-    cited_parts = []
-    for sentence in parts:
-        if sentence and not citation.search(sentence):
-            punctuation = sentence[-1] if sentence[-1] in ".!?" else ""
-            body = sentence[:-1].rstrip() if punctuation else sentence.rstrip()
-            sentence = f"{body} [Source 1]{punctuation}"
-        cited_parts.append(sentence)
-    return " ".join(cited_parts)
+    sentences = re.split(r"(?<=[.!?])\s+", answer_text.strip())
+    return [
+        sentence for sentence in sentences
+        if len(sentence.strip()) >= 15 and not citation.search(sentence)
+    ]
 
 
 def _recover_strong_photo_match(answer_text: str, clip_context: str) -> str:
@@ -325,19 +324,20 @@ def answer(question: str, photo_path: str | None = None) -> dict:
 
         if photo_path:
             final = _recover_strong_photo_match(final, initial_content)
-        final = _add_missing_citations(final, has_sources=bool(tool_results))
+        uncited = _find_uncited_sentences(final)
 
         return {"question": question, "answer": final, "tool_calls": tool_calls,
-                "tool_results": tool_results,
+                "tool_results": tool_results, "uncited_sentences": uncited,
                 "ocr_text": ocr_text, "error": None}
     except Exception as e:
         return {"question": question, "answer": f"[erreur agent] {e}", "tool_calls": [],
-                "tool_results": [], "ocr_text": ocr_text, "error": str(e)}
+                "tool_results": [], "uncited_sentences": [],
+                "ocr_text": ocr_text, "error": str(e)}
 
 
 if __name__ == "__main__":
     import sys
-    q = " ".join(sys.argv[1:]) or "How many attention heads does the base model use?"
+    q = " ".join(sys.argv[1:]) or "Les pompes ADH peuvent-elles être utilisées en atmosphère explosive ?"
     print(f"\n>>> Question : {q}\n")
     result = answer(q)
     print(result["answer"])

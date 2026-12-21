@@ -1,10 +1,11 @@
 # src/maintidoc/extract.py
+"""Extraction du texte, des tableaux et des images d'un PDF (PyMuPDF + BLIP)."""
 import json
-import pymupdf as fitz  # alias pour garder le reste du code inchangé
-import pdfplumber
 from pathlib import Path
 
-from maintidoc.config import PDF_PATH, IMAGES_DIR, EXTRACTED
+import pymupdf as fitz
+
+from maintidoc.config import PDF_PATH, IMAGES_DIR, EXTRACTED, resolve_path, to_relative
 
 
 def extract_text_pages(pdf_path: str) -> list[dict]:
@@ -19,19 +20,15 @@ def extract_text_pages(pdf_path: str) -> list[dict]:
     return pages
 
 
-# src/maintidoc/extract.py
-import pymupdf as fitz  # ou import fitz si vous gardez l'ancien nom
-
 def extract_tables(pdf_path: str) -> list[dict]:
     """
     Extrait les tableaux avec PyMuPDF find_tables().
-    Essaie plusieurs stratégies pour maximiser la détection.
+    Essaie plusieurs stratégies et garde la première qui détecte un tableau.
     """
     tables = []
     doc = fitz.open(pdf_path)
 
     for page_num, page in enumerate(doc, start=1):
-        # Essayer les stratégies dans l'ordre de pertinence pour les PDF LaTeX
         found_tables = []
         for strategy in ["lines", "lines_strict", "text"]:
             try:
@@ -72,7 +69,7 @@ def extract_images(pdf_path: str, output_dir: Path) -> list[dict]:
                     pix = fitz.Pixmap(fitz.csRGB, pix)
                 filename = output_dir / f"page{page_num}_img{img_idx}.png"
                 pix.save(filename)
-                images.append({"page": page_num, "image_path": str(filename)})
+                images.append({"page": page_num, "image_path": to_relative(filename)})
                 pix = None
             except Exception as e:
                 print(f"[skip] image page {page_num} #{img_idx}: {e}")
@@ -81,10 +78,7 @@ def extract_images(pdf_path: str, output_dir: Path) -> list[dict]:
 
 
 def describe_image(image_meta: dict, page_text: str) -> str:
-    """
-    Description minimale : contexte textuel de la page + position.
-    Évite un VLM lent ; suffit pour rendre l'image retrouvable.
-    """
+    """Légende BLIP + contexte textuel de la page, pour rendre l'image interrogeable."""
     from PIL import Image
     from transformers import BlipProcessor, BlipForConditionalGeneration
 
@@ -92,7 +86,7 @@ def describe_image(image_meta: dict, page_text: str) -> str:
         model_name = "Salesforce/blip-image-captioning-base"
         describe_image._processor = BlipProcessor.from_pretrained(model_name)
         describe_image._model = BlipForConditionalGeneration.from_pretrained(model_name)
-    image = Image.open(image_meta["image_path"]).convert("RGB")
+    image = Image.open(resolve_path(image_meta["image_path"])).convert("RGB")
     inputs = describe_image._processor(images=image, return_tensors="pt")
     output = describe_image._model.generate(**inputs, max_new_tokens=60)
     caption = describe_image._processor.decode(output[0], skip_special_tokens=True).strip()

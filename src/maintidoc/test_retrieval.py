@@ -13,11 +13,11 @@ from maintidoc.config import (
 
 
 QUESTIONS = [
-    "What is the Transformer architecture?",
-    "What is multi-head attention?",
-    "What is positional encoding?",
-    "What is the role of the encoder and decoder?",
-    "What dataset was used for translation experiments?",
+    "Les pompes ADH peuvent-elles être utilisées en atmosphère explosive ?",
+    "Quelle est la puissance de la pompe ADH 140 ?",
+    "Quelles sont les causes de vibrations anormales de la pompe ?",
+    "Quand faut-il remplacer le joint statique ?",
+    "Comment démonter le corps de pompe ?",
 ]
 
 
@@ -54,7 +54,7 @@ def main():
     clip = SentenceTransformer(CLIP_MODEL)
     img_coll = client.get_collection(COLLECTION_IMAGES)
 
-    for q in ["a diagram of a neural network", "attention mechanism schema"]:
+    for q in ["a centrifugal pump cross-section diagram", "a pump impeller"]:
         emb = clip.encode(q, normalize_embeddings=True).tolist()
         r = img_coll.query(query_embeddings=[emb], n_results=3)
         print(f"\n{'='*70}\nRequête CLIP : {q}\n{'='*70}")

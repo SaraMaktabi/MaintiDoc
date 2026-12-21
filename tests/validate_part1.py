@@ -53,7 +53,8 @@ def validate_artifacts() -> None:
         all(i.get("description", "").strip() for i in images),
         f"{sum(bool(i.get('description', '').strip()) for i in images)}/{len(images)} décrites",
     )
-    missing = [i["image_path"] for i in images if not Path(i["image_path"]).exists()]
+    from maintidoc.config import resolve_path
+    missing = [i["image_path"] for i in images if not resolve_path(i["image_path"]).exists()]
     check("Fichiers images présents", not missing, f"{len(missing)} fichier(s) manquant(s)")
 
 
