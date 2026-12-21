@@ -3,17 +3,16 @@
 RAG simple : question -> Chroma (par type) -> prompt -> Qwen via Ollama.
 Pas d'agent, pas de LangChain. Sert de baseline avant l'agentique.
 """
+from __future__ import annotations
+
 import json
 import re
 import urllib.request
+from collections.abc import Iterable
 
-import chromadb
-from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
-
-from maintidoc.config import (
-    CHROMA_DIR, COLLECTION_TEXT,
-    EMBED_MODEL_TEXT, LLM_MODEL, OLLAMA_URL,
-)
+from maintidoc import vector_store
+from maintidoc.config import LLM_MODEL, OLLAMA_URL
+from maintidoc.prompts import load_prompt
 
 
 # ---------- Retrieval ----------
@@ -53,8 +52,18 @@ def _lexical_score(tokens: list[str], document: str) -> float:
     return score
 
 
-def _query_by_type(coll, question: str, content_type: str, n: int) -> list[dict]:
+def search_by_type(
+    question: str,
+    content_type: str,
+    n: int,
+    *,
+    groups: Iterable[str] | None,
+    collection=None,
+) -> list[dict]:
     """Recherche hybride sémantique + lexicale fusionnée par rangs (RRF).
+
+    Seuls les éléments des documents autorisés pour ``groups`` sont interrogés
+    (filtre appliqué dans la requête vectorielle, puis revérifié).
 
     La partie lexicale aide pour les références techniques (``ADH 140``) que
     l'embedding seul peut classer derrière un autre passage. Chaque hit garde
@@ -63,20 +72,9 @@ def _query_by_type(coll, question: str, content_type: str, n: int) -> list[dict]
     """
     semantic_hits: list[dict] = []
     try:
-        res = coll.query(
-            query_texts=[question],
-            n_results=n,
-            where={"content_type": content_type},
+        semantic_hits = vector_store.query_text(
+            question, groups=groups, content_type=content_type, n=n, collection=collection
         )
-        if res["ids"] and res["ids"][0]:
-            for i in range(len(res["ids"][0])):
-                semantic_hits.append({
-                    "id": res["ids"][0][i],
-                    "distance": res["distances"][0][i],
-                    "metadata": res["metadatas"][0][i] or {},
-                    "text": res["documents"][0][i] or "",
-                    "content_type": content_type,
-                })
     except Exception as e:
         print(f"[warn] query {content_type}: {e}")
 
@@ -84,24 +82,14 @@ def _query_by_type(coll, question: str, content_type: str, n: int) -> list[dict]
     lexical_hits: list[tuple[float, dict]] = []
     if tokens:
         try:
-            # NB : parcours complet de la collection ; acceptable pour un corpus
+            # NB : parcours complet des éléments autorisés ; acceptable pour un corpus
             # réduit, à remplacer par un index BM25 avec le corpus complet.
-            rows = coll.get(
-                where={"content_type": content_type},
-                include=["documents", "metadatas"],
-            )
-            for doc_id, document, metadata in zip(
-                rows.get("ids", []), rows.get("documents", []), rows.get("metadatas", [])
+            for row in vector_store.get_text_rows(
+                groups=groups, content_type=content_type, collection=collection
             ):
-                score = _lexical_score(tokens, document or "")
+                score = _lexical_score(tokens, row["text"])
                 if score > 0:
-                    lexical_hits.append((score, {
-                        "id": doc_id,
-                        "distance": None,
-                        "metadata": metadata or {},
-                        "text": document or "",
-                        "content_type": content_type,
-                    }))
+                    lexical_hits.append((score, row))
         except Exception as e:
             print(f"[warn] lexical query {content_type}: {e}")
     lexical_hits.sort(key=lambda item: item[0], reverse=True)
@@ -111,13 +99,13 @@ def _query_by_type(coll, question: str, content_type: str, n: int) -> list[dict]
     scores: dict[str, float] = {}
     lexical_scores = {hit["id"]: score for score, hit in lexical_hits}
     for rank, hit in enumerate(semantic_hits):
-        fused[hit["id"]] = {**hit, "origin": "semantic"}
+        fused[hit["id"]] = {**hit, "content_type": content_type, "origin": "semantic"}
         scores[hit["id"]] = 1.0 / (RRF_K + rank + 1)
     for rank, (_, hit) in enumerate(lexical_hits):
         if hit["id"] in fused:
             fused[hit["id"]]["origin"] = "both"
         else:
-            fused[hit["id"]] = {**hit, "origin": "lexical"}
+            fused[hit["id"]] = {**hit, "content_type": content_type, "origin": "lexical"}
         scores[hit["id"]] = scores.get(hit["id"], 0.0) + 1.0 / (RRF_K + rank + 1)
 
     # Égalité RRF : le passage qui contient le plus de termes exacts passe devant.
@@ -131,41 +119,47 @@ def _query_by_type(coll, question: str, content_type: str, n: int) -> list[dict]
     return ranked[:n]
 
 
-def retrieve(question: str, n_text: int = 6, n_table: int = 2, n_img: int = 2) -> list[dict]:
-    """Récupère les passages pertinents dans les 3 types de contenu."""
-    client = chromadb.PersistentClient(path=str(CHROMA_DIR))
-    embed_fn = SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL_TEXT)
-    coll = client.get_collection(COLLECTION_TEXT, embedding_function=embed_fn)
-
+def retrieve(
+    question: str,
+    *,
+    groups: Iterable[str] | None,
+    n_text: int = 6,
+    n_table: int = 2,
+    n_img: int = 2,
+) -> list[dict]:
+    """Récupère les passages autorisés pertinents dans les 3 types de contenu."""
     hits = []
-    hits += _query_by_type(coll, question, "text", n_text)
-    hits += _query_by_type(coll, question, "table", n_table)
-    hits += _query_by_type(coll, question, "image_description", n_img)
+    hits += search_by_type(question, "text", n_text, groups=groups)
+    hits += search_by_type(question, "table", n_table, groups=groups)
+    hits += search_by_type(question, "image_description", n_img, groups=groups)
     return hits
 
 
 # ---------- Construction du prompt ----------
 
+def citation_label(metadata: dict) -> str:
+    """Référence vérifiable d'un élément : « document p.page element_id »."""
+    return (
+        f"{metadata.get('document_id', '?')} p.{metadata.get('page', '?')} "
+        f"{metadata.get('element_id', '?')}"
+    )
+
+
 def format_context(hits: list[dict]) -> str:
-    """Formate les hits en un contexte lisible avec identifiants de source."""
+    """Formate les hits avec une étiquette de source par élément.
+
+    Exemple : ``[Source 2 | manuel_pompe_adh p.9 table_9_0]``.
+    """
     if not hits:
         return "(aucun passage trouvé)"
 
     blocks = []
     for i, h in enumerate(hits, start=1):
-        page = h["metadata"].get("page", "?")
-        ctype = h["content_type"]
-        blocks.append(f"[Source {i} | {ctype} | page {page}]\n{h['text'][:900]}")
+        blocks.append(f"[Source {i} | {citation_label(h['metadata'])}]\n{h['text'][:900]}")
     return "\n\n---\n\n".join(blocks)
 
 
-SYSTEM_PROMPT = """Tu es MaintiDoc, un assistant documentaire pour techniciens de maintenance.
-Tu réponds UNIQUEMENT à partir du contexte fourni ci-dessous.
-Si le contexte ne contient pas l'information, tu dis clairement « Je ne trouve pas cette information dans le document. »
-Tu cites tes sources sous la forme [Source N] après chaque affirmation importante.
-Tu réponds en français, de façon concise et technique.
-Tu ne pilotes aucun équipement et tu ne remplaces pas un technicien habilité.
-"""
+SYSTEM_PROMPT = load_prompt("rag_baseline").system  # prompts/rag_baseline_v1.yaml
 
 
 def build_prompt(question: str, context: str) -> str:
@@ -205,8 +199,8 @@ def call_ollama(prompt: str, model: str = LLM_MODEL, url: str = OLLAMA_URL,
 
 # ---------- Pipeline complet ----------
 
-def answer(question: str) -> dict:
-    hits = retrieve(question)
+def answer(question: str, *, groups: Iterable[str] | None) -> dict:
+    hits = retrieve(question, groups=groups)
     context = format_context(hits)
     prompt = build_prompt(question, context)
     response = call_ollama(prompt)
@@ -221,11 +215,11 @@ if __name__ == "__main__":
     import sys
     q = " ".join(sys.argv[1:]) or "Les pompes ADH peuvent-elles être utilisées en atmosphère explosive ?"
     print(f"\n>>> Question : {q}\n")
-    result = answer(q)
+    result = answer(q, groups=["maintenance"])
     print(result["answer"])
     print("\n--- Sources ---")
     for i, h in enumerate(result["sources"], start=1):
         print(
-            f"[{i}] {h['content_type']} page {h['metadata'].get('page')} "
-            f"({h['origin']}, score={h['score']}, id={h['id']})"
+            f"[{i}] {citation_label(h['metadata'])} "
+            f"({h['origin']}, score={h['score']})"
         )

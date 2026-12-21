@@ -1,15 +1,12 @@
 # src/maintidoc/test_retrieval.py
 """
 Test rapide de retrieval — sans LLM, sans agent.
-Vérifie que Chroma retourne les bons chunks pour quelques questions.
-"""
-import chromadb
-from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
+Affiche les éléments retournés (avec leur citation) pour quelques questions.
 
-from maintidoc.config import (
-    CHROMA_DIR, COLLECTION_TEXT, COLLECTION_IMAGES,
-    EMBED_MODEL_TEXT, CLIP_MODEL,
-)
+    uv run python -m maintidoc.test_retrieval
+"""
+from maintidoc import vector_store
+from maintidoc.rag import citation_label, retrieve
 
 
 QUESTIONS = [
@@ -19,51 +16,23 @@ QUESTIONS = [
     "Quand faut-il remplacer le joint statique ?",
     "Comment démonter le corps de pompe ?",
 ]
-
-
-def show(results, label: str, n: int = 3):
-    print(f"\n{'='*70}\n{label}\n{'='*70}")
-    for rank in range(min(n, len(results["ids"][0]))):
-        doc_id = results["ids"][0][rank]
-        dist = results["distances"][0][rank]
-        meta = results["metadatas"][0][rank]
-        doc = (results["documents"][0][rank] or "")[:200].replace("\n", " ")
-        print(f"\n[{rank+1}] id={doc_id}  distance={dist:.4f}")
-        print(f"    content_type={meta.get('content_type')}  page={meta.get('page')}")
-        print(f"    {doc}...")
+GROUPS = ["maintenance"]
 
 
 def main():
-    client = chromadb.PersistentClient(path=str(CHROMA_DIR))
-
-    embed_fn = SentenceTransformerEmbeddingFunction(model_name=EMBED_MODEL_TEXT)
-    text_coll = client.get_collection(COLLECTION_TEXT, embedding_function=embed_fn)
-
-    print(f"Collection texte : {text_coll.count()} documents\n")
-
+    print(f"Collection texte : {vector_store.text_collection().count()} éléments\n")
     for q in QUESTIONS:
-        r = text_coll.query(query_texts=[q], n_results=3)
-        show(r, f"Question : {q}")
+        print(f"\n{'=' * 70}\nQuestion : {q}\n{'=' * 70}")
+        for hit in retrieve(q, groups=GROUPS)[:5]:
+            text = hit["text"][:160].replace("\n", " ")
+            print(f"  [{citation_label(hit['metadata'])}] ({hit['origin']}) {text}…")
 
-    # Test CLIP à part : chercher la figure correspondant à un concept
-    print("\n\n" + "#"*70)
-    print("# Recherche visuelle CLIP")
-    print("#"*70)
-
-    from sentence_transformers import SentenceTransformer
-    clip = SentenceTransformer(CLIP_MODEL)
-    img_coll = client.get_collection(COLLECTION_IMAGES)
-
-    for q in ["a centrifugal pump cross-section diagram", "a pump impeller"]:
-        emb = clip.encode(q, normalize_embeddings=True).tolist()
-        r = img_coll.query(query_embeddings=[emb], n_results=3)
-        print(f"\n{'='*70}\nRequête CLIP : {q}\n{'='*70}")
-        for rank in range(min(3, len(r["ids"][0]))):
-            print(
-                f"  [{rank+1}] id={r['ids'][0][rank]} "
-                f"dist={r['distances'][0][rank]:.4f} "
-                f"page={r['metadatas'][0][rank].get('page')}"
-            )
+    print("\n\n# Recherche visuelle CLIP (requêtes en français)")
+    for q in ["vue en coupe d'une pompe centrifuge", "roue de pompe"]:
+        hits = vector_store.query_images(vector_store.embed_clip_text(q), groups=GROUPS, n=3)
+        print(f"\nRequête CLIP : {q}")
+        for hit in hits:
+            print(f"  [{citation_label(hit['metadata'])}] dist={hit['distance']:.4f}")
 
 
 if __name__ == "__main__":

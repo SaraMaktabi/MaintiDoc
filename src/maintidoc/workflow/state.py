@@ -22,6 +22,7 @@ class MaintenanceState(TypedDict):
     diagnosis: NotRequired[str]
     document_tool_calls: NotRequired[list[dict[str, Any]]]
     document_tool_results: NotRequired[list[dict[str, Any]]]
+    visual_observation: NotRequired[dict[str, Any] | None]
     equipment_history: NotRequired[list[dict[str, Any]]]
     open_tickets: NotRequired[list[dict[str, Any]]]
 

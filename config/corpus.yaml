@@ -1,0 +1,21 @@
+# Manifeste du corpus MaintiDoc.
+#
+# Chaque entrée décrit un PDF autorisé. Ces champs sont recopiés dans les
+# métadonnées de chaque passage, tableau et figure indexés.
+#
+#   path            chemin du PDF, relatif à la racine du projet
+#   document_id     identifiant stable, utilisé dans les citations (minuscules, _)
+#   title           titre lisible
+#   version         version du document ; la changer force une nouvelle extraction
+#   equipment_type  famille d'équipements (ex. pompe, moteur)
+#   access_groups   groupes autorisés à consulter le document
+#
+# Groupes de démonstration : maintenance (techniciens), lecture (consultation).
+
+documents:
+  - path: data/raw/Pompes_centrifuges_horizontales.pdf
+    document_id: manuel_pompe_adh
+    title: Pompes centrifuges horizontales ADH — manuel
+    version: "1.0"
+    equipment_type: pompe
+    access_groups: [maintenance, lecture]

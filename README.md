@@ -6,26 +6,40 @@ Le système ne pilote aucun équipement et ne remplace pas un technicien habilit
 
 ## Fonctionnalités réalisées
 
-- Chargement d'un PDF dans Streamlit.
+- Corpus décrit par un manifeste versionné [`config/corpus.yaml`](config/corpus.yaml) : identifiant, version, type d'équipement et groupes d'accès de chaque PDF.
+- Chargement d'un PDF dans Streamlit (ajouté au manifeste) ; extraction incrémentale (seuls les PDF modifiés sont ré-extraits).
 - Extraction du texte avec PyMuPDF.
 - Extraction des tableaux avec `find_tables()`.
 - Extraction des images en PNG.
 - Génération de descriptions d'images avec BLIP.
-- Embeddings textuels avec `BAAI/bge-small-en-v1.5`.
-- Embeddings visuels avec CLIP.
+- Embeddings textuels multilingues avec `BAAI/bge-m3`.
+- Embeddings visuels avec CLIP ViT-B/32 ; requêtes texte → image en français grâce à l'encodeur `clip-ViT-B-32-multilingual-v1`.
+- Métadonnées sur chaque élément indexé : `document_id`, titre, version, page, `element_id` (`text_9_0`, `table_9_0`, `figure_6_0`), type d'équipement, groupes d'accès.
+- Contrôle d'accès documentaire : filtre par groupe dans la requête vectorielle, revérification avant envoi au LLM et avant affichage des images ; refus par défaut sans groupe. Les groupes sont lus côté serveur (base de maintenance, serveur MCP).
 - Indexation avec LlamaIndex.
 - Stockage vectoriel persistant avec ChromaDB.
 - Recherche dans le texte, les tableaux et les descriptions d'images.
 - Recherche visuelle par similarité CLIP.
 - RAG avec Qwen exécuté via Ollama.
-- Réponses accompagnées de références de pages.
+- Citations « document + page + élément », par exemple `[Source 2 | manuel_pompe_adh p.9 table_9_0]`.
 - Chargement d'une photo utilisateur, OCR et comparaison avec les images du document.
+
+### Étape 2 — réponses structurées multimodales
+
+- Recherche fusionnée par **Reciprocal Rank Fusion** : sémantique (BGE-M3), lexicale, CLIP texte → figure et CLIP photo → figure ([`retrieval.py`](src/maintidoc/retrieval.py)).
+- **Reranking** des 20 meilleurs candidats par `BAAI/bge-reranker-v2-m3` (`MAINTIDOC_RERANKER=none|base|finetuned`).
+- **Modèle vision-langage** Qwen2.5-VL via Ollama ([`vlm.py`](src/maintidoc/vlm.py)) : la photo du technicien est décrite (voyants, plaque, texte visible), comparée à la figure retrouvée, sans diagnostic. `qwen2.5vl:3b` par défaut (CPU) ; `MAINTIDOC_VLM_MODEL=qwen2.5vl:7b` avec un GPU.
+- **Prompts versionnés** dans [`prompts/`](prompts/) : `answer_v1`, `visual_analysis_v1`, `evidence_check_v1`, `ticket_draft_v1` (+ prompts des agents).
+- **Sortie Pydantic** ([`schemas.py`](src/maintidoc/schemas.py)) : `status` (`answered`, `needs_clarification`, `abstained`), `answer`, `citations` (document, page, élément), `uncertainties`, `clarification_question`, `proposed_action`.
+- **Vérification des preuves** ([`answering.py`](src/maintidoc/answering.py)) : le LLM ne cite que des preuves E1…En réellement transmises ; une référence inventée est retirée ; sans citation valide → abstention ; un second appel (`evidence_check_v1`) signale les affirmations non soutenues et les contradictions (`MAINTIDOC_EVIDENCE_LLM_CHECK=0` pour le désactiver).
+- **Incertitude** : abstention sans groupe d'accès, pour une demande hors rôle (pilotage, contournement de sécurité) ou sans preuve pertinente ; clarification si la photo est illisible, l'équipement non identifiable ou les sources contradictoires.
+- **Traçabilité** : chaque réponse enregistre le modèle, le VLM, les versions de prompts, le reranker, la version d'index, le nombre d'appels au modèle et la latence.
 
 ## Architecture
 
 ```text
-PDF -> texte/tableaux/images -> extraction -> documents LlamaIndex
-                                      |-> embeddings BGE -> ChromaDB
+config/corpus.yaml -> PDF -> texte/tableaux/images -> nœuds LlamaIndex (+ métadonnées)
+                                      |-> embeddings BGE-M3 -> ChromaDB (filtre access__<groupe>)
                                       |-> descriptions BLIP
                                       |-> embeddings CLIP -> collection images
 
@@ -58,16 +72,26 @@ Pour les réponses générées, Ollama doit être installé et le modèle dispon
 ```powershell
 ollama serve
 ollama pull qwen2.5:7b
+ollama pull qwen2.5vl:3b      # analyse des photos (étape 2)
 ```
 
-Dans l'application : charger un PDF, cliquer sur **1. Extraire**, cliquer sur **2. Indexer**, puis poser une question.
+Le reranker `BAAI/bge-reranker-v2-m3` (≈ 2,2 Go) est téléchargé depuis Hugging Face au premier usage.
+
+Dans l'application : choisir l'utilisateur (ses groupes documentaires s'affichent), éventuellement ajouter un PDF (identifiant, type d'équipement, groupes), cliquer sur **Extraire** puis **Indexer**, et poser une question.
+
+Utilisateurs de démonstration : `tech-demo` (groupes `maintenance`, `lecture`), `readonly-demo` (`lecture`), `no-access-demo` (aucun groupe : aucun document visible).
 
 Commandes CLI :
 
 ```powershell
-uv run python -m maintidoc.main extract
+uv run python -m maintidoc.main extract            # --force pour tout ré-extraire
 uv run python -m maintidoc.main index
+uv run python -m maintidoc.main ask "Quelle est la puissance de la pompe ADH 140 ?"        # réponse structurée
+uv run python -m maintidoc.main ask-photo "Que montre cette photo ?" data/raw/user_photo.png
+uv run python -m maintidoc.main rag "Quelle est la puissance de la pompe ADH 140 ?"        # RAG simple de référence
 uv run python -m maintidoc.main agent "Quelle est la puissance de la pompe ADH 140 ?"
+uv run python -m maintidoc.main agent --user no-access-demo "Puissance ADH 140 ?"   # refusé
+uv run python -m maintidoc.test_retrieval           # aperçu des éléments retrouvés
 ```
 
 ## Vérifications effectuées
@@ -97,11 +121,26 @@ La suite couvre les scénarios suivants :
 
 1. Question textuelle sur l'utilisation des pompes ADH en atmosphère explosive.
 2. Question tabulaire sur la puissance de la pompe ADH 140.
-3. Comparaison de `page6_img0.png` avec les images du manuel.
+3. Comparaison de `data/images/manuel_pompe_adh/page6_img0.png` avec les images du manuel.
 4. Question absente du PDF sur le mot de passe Wi-Fi de l'usine.
 5. Présence d'une référence dans les réponses factuelles.
 6. Conservation des pages dans tous les chunks de l'index.
 7. Présence et affichabilité des résultats de tableaux et d'images.
+8. Métadonnées complètes sur chaque élément indexé (document, version, page, élément, équipement, groupes).
+9. Refus d'accès : aucun élément retourné sans groupe ou pour un groupe non autorisé.
+
+Tests unitaires de la phase 1 (manifeste, filtre d'accès, citations, refus côté serveur MCP) :
+
+```powershell
+uv run python -m unittest tests.test_phase1 -v
+```
+
+Phase 2 : tests unitaires (sans modèle) et validation réelle (Ollama + VLM + reranker) :
+
+```powershell
+uv run python -m unittest tests.test_phase2 -v
+uv run python tests/validate_phase2.py      # écrit PHASE2_TEST_REPORT.md
+```
 
 Commandes :
 
@@ -112,12 +151,12 @@ uv run python tests/validate_part1.py --live
 ```
 
 La première commande de validation contrôle les artefacts, l'index, les métadonnées,
-le retrieval texte/tableau et CLIP. L'option `--live` ajoute les réponses Qwen via
-Ollama et régénère automatiquement `TEST_REPORT.md`.
+le contrôle d'accès, le retrieval texte/tableau et CLIP, puis régénère `TEST_REPORT.md`.
+L'option `--live` ajoute les réponses Qwen via Ollama.
 
 ## Choix technologique et limite connue
 
-L'énoncé propose PGVector/PostgreSQL. Cette version utilise ChromaDB comme base vectorielle persistante. Ce choix doit être expliqué dans le rapport ; si PGVector est exigé strictement, il faudra remplacer la couche ChromaDB par PostgreSQL + PGVector et refaire les tests d'indexation et de récupération.
+L'énoncé propose PGVector/PostgreSQL (Partie I) et la feuille de route Qdrant. Cette version utilise ChromaDB comme base vectorielle persistante. Tout l'accès à la base passe par [`vector_store.py`](src/maintidoc/vector_store.py) : migrer vers Qdrant ou PGVector ne demande de réécrire que ce module.
 
 ## Périmètre
 
@@ -150,7 +189,7 @@ Démonstration CLI complète :
 uv run python scripts/demo_stage3.py --approve
 ```
 
-Le fine-tuning, Telegram/Discord et le déploiement restent hors du périmètre actuel.
+Le fine-tuning du reranker (phase 5, avec le corpus complet), Telegram/Discord et le déploiement restent à faire.
 
 
 1. Question sur le texte

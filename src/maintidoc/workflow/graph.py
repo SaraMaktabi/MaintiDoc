@@ -17,6 +17,7 @@ from maintidoc.multi_agent import (
     run_troubleshooter,
     run_warranty_verifier,
 )
+from maintidoc.prompts import load_prompt, render
 from maintidoc.security import draft_hash, issue_approval_token
 from maintidoc.warranty_service import check_warranty
 from maintidoc.workflow.state import MaintenanceState
@@ -51,20 +52,15 @@ def _default_client_factory(user_id: str) -> MaintenanceMCPClient:
 
 
 def _make_title(equipment_id: str, question: str) -> str:
+    """Titre du ticket selon le gabarit versionné prompts/ticket_draft_v1.yaml."""
+    template = load_prompt("ticket_draft")
     normalized = question.lower()
-    if "vibr" in normalized or "bruit" in normalized:
-        subject = "Vibrations ou bruit anormal"
-    elif "fuite" in normalized:
-        subject = "Contrôle d'une fuite"
-    elif "surchauff" in normalized:
-        subject = "Surchauffe de l'équipement"
-    elif "démarre" in normalized or "demarre" in normalized:
-        subject = "Défaut de démarrage"
-    elif "ne pompe pas" in normalized:
-        subject = "Pompe sans débit"
-    else:
-        subject = "Intervention de maintenance à vérifier"
-    return f"{subject} — {equipment_id}"
+    subject = template.extra["default_subject"]
+    for rule in template.extra["subjects"]:
+        if any(keyword in normalized for keyword in rule["keywords"]):
+            subject = rule["subject"]
+            break
+    return render(template.extra["title"], subject=subject, equipment_id=equipment_id)
 
 
 def build_workflow_graph(
@@ -112,6 +108,7 @@ def build_workflow_graph(
                 "troubleshooting_result": result.get("answer", ""),
                 "document_tool_calls": result.get("tool_calls", []),
                 "document_tool_results": result.get("tool_results", []),
+                "visual_observation": result.get("visual_observation"),
             }
             if result.get("error"):
                 update["workflow_error"] = f"Analyse documentaire: {result['error']}"
@@ -232,13 +229,13 @@ def build_workflow_graph(
         title = _make_title(state["equipment_id"], state["question"])
         diagnosis = state.get("diagnosis", "Aucun diagnostic documentaire disponible.")
         warranty = state.get("warranty_result", "Garantie non vérifiée.")
-        description = (
-            f"Signalement du technicien:\n{state['question']}\n\n"
-            f"Diagnostic documentaire:\n{diagnosis}\n\n"
-            f"Vérification de garantie:\n{warranty}\n\n"
-            f"Dernières interventions:\n{history_text}\n\n"
-            "Action demandée: inspection par un technicien habilité et mise à jour du ticket."
-        )
+        description = render(
+            load_prompt("ticket_draft").extra["description"],
+            question=state["question"],
+            diagnosis=diagnosis,
+            warranty=warranty,
+            history=history_text,
+        ).rstrip("\n")
         ticket = {"title": title, "description": description}
         return {
             "ticket_draft": ticket,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -15,6 +16,7 @@ from typing_extensions import TypedDict
 
 from maintidoc.config import LLM_MODEL, OLLAMA_URL
 from maintidoc.mcp_client import MaintenanceMCPClient
+from maintidoc.prompts import load_prompt
 from maintidoc.warranty_service import check_warranty
 
 
@@ -93,13 +95,14 @@ def build_troubleshooter_graph(
     @tool
     def search_maintenance_documentation(
         query: str,
-        content_type: Literal["text", "table", "image", "photo"] = "text",
+        content_type: Literal["auto", "text", "table", "image", "photo"] = "auto",
         photo_path: str = "",
     ) -> str:
-        """Recherche le manuel multimodal via le serveur MCP.
+        """Recherche le corpus documentaire multimodal via le serveur MCP.
 
-        Utiliser table pour valeurs/diagnostics structurés, image pour les figures,
-        photo lorsqu'un chemin de photo terrain est fourni, sinon text.
+        auto (par défaut) : texte, tableaux et figures fusionnés puis reclassés, et la
+        photo terrain si photo_path est fourni. text, table, image ou photo pour
+        restreindre la recherche à un type d'élément.
         """
         return mcp_client.search_multimodal_documentation(
             query=query,
@@ -107,13 +110,7 @@ def build_troubleshooter_graph(
             photo_path=photo_path or None,
         )
 
-    prompt = f"""Tu es l'agent dépanneur de MaintiDoc pour l'utilisateur {user_id}.
-Tu dois obligatoirement utiliser l'outil search_maintenance_documentation avant de répondre.
-Réponds uniquement avec les informations retournées par l'outil, en français, avec les
-références [Source N | type | page X]. Reprends fidèlement les libellés techniques et ne
-paraphrase pas une ligne de tableau ambiguë. Cite chaque valeur ou cause importante.
-Si aucune preuve ne répond à la question, dis-le.
-Tu ne commandes aucun équipement et tu ne remplaces pas un technicien habilité."""
+    prompt = load_prompt("troubleshooter").render_system(user_id=user_id)
     return _build_specialist_graph(llm, [search_maintenance_documentation], prompt)
 
 
@@ -124,20 +121,37 @@ def run_troubleshooter(
     user_id: str,
     photo_path: str | None,
     mcp_client: MaintenanceMCPClient,
+    photo_analyzer: Callable[[str, str], Any] | None = None,
 ) -> dict[str, Any]:
     graph = build_troubleshooter_graph(user_id=user_id, mcp_client=mcp_client)
     photo_instruction = f"\nPhoto terrain disponible: {photo_path}" if photo_path else ""
-    normalized = question.lower()
+    visual_observation: dict[str, Any] | None = None
     if photo_path:
-        content_type = "photo"
-    elif any(marker in normalized for marker in (
-        "tableau", "puissance", " kw", "valeur", "combien", "fréquence", "heures"
-    )):
-        content_type = "table"
-    elif any(marker in normalized for marker in ("image", "figure", "schéma", "voyant")):
-        content_type = "image"
-    else:
-        content_type = "text"
+        # Le VLM décrit la photo ; son observation est transmise à part,
+        # clairement séparée des faits documentaires.
+        if photo_analyzer is None:
+            from maintidoc.vlm import analyze_image
+
+            def photo_analyzer(path: str, q: str) -> Any:
+                return analyze_image(path, q)
+        try:
+            observation = photo_analyzer(photo_path, question)
+            visual_observation = observation.model_dump()
+            photo_instruction += (
+                "\nObservation visuelle (VLM, non documentaire — ne pas citer comme source): "
+                f"{observation.description}"
+            )
+            if observation.visible_text:
+                photo_instruction += f" | Texte visible: {observation.visible_text}"
+            if not observation.image_legible or not observation.equipment_identified:
+                photo_instruction += (
+                    "\nLa photo est illisible ou l'équipement n'est pas identifié : "
+                    "demande une précision au technicien plutôt que de conclure."
+                )
+        except Exception as exc:  # VLM indisponible : on continue sans observation.
+            visual_observation = {"error": str(exc)}
+    # Recherche initiale multimodale (RRF + reranking) : plus besoin de deviner le type.
+    content_type = "auto"
     initial_tool_call = AIMessage(
         content="",
         tool_calls=[{
@@ -166,7 +180,12 @@ def run_troubleshooter(
         (_message_text(msg) for msg in reversed(result["messages"]) if isinstance(msg, AIMessage)),
         "",
     )
-    return {"answer": final, "tool_calls": calls, "tool_results": outputs}
+    return {
+        "answer": final,
+        "tool_calls": calls,
+        "tool_results": outputs,
+        "visual_observation": visual_observation,
+    }
 
 
 def build_warranty_graph(*, llm: ChatOllama | None = None):
@@ -183,9 +202,7 @@ def build_warranty_graph(*, llm: ChatOllama | None = None):
         """Vérifie le contrat, la période et la couverture de garantie d'un équipement."""
         return json.dumps(check_warranty(equipment_id), ensure_ascii=False)
 
-    prompt = """Tu es l'agent vérificateur de garantie de MaintiDoc.
-Appelle obligatoirement verify_equipment_warranty. Résume le statut, les dates et la
-couverture sans inventer. Une garantie active n'autorise jamais automatiquement un ticket."""
+    prompt = load_prompt("warranty").system
     return _build_specialist_graph(llm, [verify_equipment_warranty], prompt)
 
 

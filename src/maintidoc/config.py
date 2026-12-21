@@ -45,14 +45,39 @@ MAINTENANCE_DB = Path(os.getenv("MAINTIDOC_MAINTENANCE_DB", DATA_DIR / "maintena
 for _d in (DATA_DIR, RAW_DIR, IMAGES_DIR, CHROMA_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
-PDF_PATH = RAW_DIR / "Pompes_centrifuges_horizontales.pdf"
+# Manifeste du corpus (versionné) : liste des PDF, versions, équipements, groupes d'accès
+CORPUS_MANIFEST = ROOT / "config" / "corpus.yaml"
 
-# Collections Chroma
-COLLECTION_TEXT   = "maintidoc_text"     # texte + tableaux + descriptions d'images
-COLLECTION_IMAGES = "maintidoc_images"   # embeddings CLIP
+# Collections Chroma (le nom inclut le modèle : changer de modèle impose de réindexer)
+COLLECTION_TEXT   = "maintidoc_text_bge_m3"   # texte + tableaux + descriptions d'images
+COLLECTION_IMAGES = "maintidoc_images_clip"   # embeddings CLIP des figures
 
 # Modèles
-EMBED_MODEL_TEXT = "BAAI/bge-small-en-v1.5"          # 384d
-CLIP_MODEL       = "openai/clip-vit-base-patch32"    # 512d
-LLM_MODEL        = "qwen2.5:7b"
-OLLAMA_URL       = "http://localhost:11434"
+EMBED_MODEL_TEXT = "BAAI/bge-m3"   # multilingue, 1024 dimensions
+# CLIP : encodeur d'images ViT-B/32 et encodeur de texte multilingue aligné sur le même espace,
+# pour pouvoir chercher une figure avec une requête en français.
+CLIP_IMAGE_MODEL = "sentence-transformers/clip-ViT-B-32"
+CLIP_TEXT_MODEL  = "sentence-transformers/clip-ViT-B-32-multilingual-v1"
+LLM_MODEL        = os.getenv("MAINTIDOC_LLM_MODEL", "qwen2.5:7b")
+OLLAMA_URL       = os.getenv("MAINTIDOC_OLLAMA_URL", "http://localhost:11434")
+
+# Modèle vision-langage (Ollama). 3B par défaut : exécution CPU raisonnable ;
+# qwen2.5vl:7b recommandé avec un GPU.
+VLM_MODEL = os.getenv("MAINTIDOC_VLM_MODEL", "qwen2.5vl:3b")
+VLM_MAX_IMAGE_SIDE = int(os.getenv("MAINTIDOC_VLM_MAX_IMAGE_SIDE", "1024"))  # pixels
+VLM_MAX_REFERENCE_IMAGES = 1   # figures du corpus jointes à la photo
+
+# Reranking : none | base | finetuned
+RERANKER_MODE = os.getenv("MAINTIDOC_RERANKER", "base")
+RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
+RERANKER_FINETUNED_DIR = ROOT / "models" / "reranker_finetuned"
+RERANK_CANDIDATES = 20        # candidats fusionnés (RRF) envoyés au reranker
+RERANK_TOP_K = 5              # éléments gardés comme preuves
+# Score minimal (probabilité du reranker) pour qu'un élément compte comme preuve.
+RERANK_MIN_SCORE = float(os.getenv("MAINTIDOC_RERANK_MIN_SCORE", "0.05"))
+
+# Vérification par LLM que chaque affirmation est soutenue par ses citations.
+EVIDENCE_LLM_CHECK = os.getenv("MAINTIDOC_EVIDENCE_LLM_CHECK", "1") == "1"
+
+# Prompts versionnés
+PROMPTS_DIR = ROOT / "prompts"

@@ -63,6 +63,12 @@ class MaintenanceStore:
                     FOREIGN KEY (user_id) REFERENCES users(user_id),
                     FOREIGN KEY (equipment_id) REFERENCES equipment(equipment_id)
                 );
+                CREATE TABLE IF NOT EXISTS user_groups (
+                    user_id TEXT NOT NULL,
+                    group_name TEXT NOT NULL,
+                    PRIMARY KEY (user_id, group_name),
+                    FOREIGN KEY (user_id) REFERENCES users(user_id)
+                );
                 CREATE TABLE IF NOT EXISTS history (
                     history_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     equipment_id TEXT NOT NULL,
@@ -118,6 +124,16 @@ class MaintenanceStore:
                 ("readonly-demo", "PUMP-ADH-140-02", 1, 0),
             ],
         )
+        # Groupes documentaires (filtrage des documents du corpus, voir corpus.yaml).
+        # no-access-demo n'a aucun groupe : il ne voit aucun document.
+        conn.executemany(
+            "INSERT OR IGNORE INTO user_groups(user_id, group_name) VALUES (?, ?)",
+            [
+                ("tech-demo", "maintenance"),
+                ("tech-demo", "lecture"),
+                ("readonly-demo", "lecture"),
+            ],
+        )
         count = conn.execute("SELECT COUNT(*) FROM history").fetchone()[0]
         if count == 0:
             conn.executemany(
@@ -166,6 +182,18 @@ class MaintenanceStore:
             raise AuthorizationError(
                 f"Utilisateur {user_id!r} non autorisé pour {action} sur {equipment_id}"
             )
+
+    def get_user_groups(self, user_id: str) -> list[str]:
+        """Groupes documentaires d'un utilisateur actif ; liste vide sinon (refus par défaut)."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT g.group_name FROM user_groups g
+                   JOIN users u ON u.user_id = g.user_id
+                   WHERE g.user_id = ? AND u.active = 1
+                   ORDER BY g.group_name""",
+                (user_id,),
+            ).fetchall()
+            return [row["group_name"] for row in rows]
 
     def get_equipment_history(self, user_id: str, equipment_id: str) -> list[dict]:
         with self.connection() as conn:

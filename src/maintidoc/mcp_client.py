@@ -65,7 +65,9 @@ def ensure_http_server(server_url: str) -> None:
             creationflags=creationflags,
         )
         _MANAGED_SERVERS.append(process)
-        deadline = time.monotonic() + 10
+        # Le serveur charge LangChain, Chroma et sentence-transformers au démarrage
+        # (voir mcp_server.py) : prévoir un délai confortable au premier lancement.
+        deadline = time.monotonic() + float(os.getenv("MAINTIDOC_MCP_START_TIMEOUT", "60"))
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 raise MaintenanceMCPError("Le serveur MCP HTTP s'est arrêté au démarrage")

@@ -10,7 +10,8 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from maintidoc.config import RAW_DIR, PDF_PATH, IMAGES_DIR, EXTRACTED, CHROMA_DIR, resolve_path
+from maintidoc.config import RAW_DIR, EXTRACTED, CHROMA_DIR, resolve_path
+from maintidoc.corpus import image_is_authorized, load_manifest, slugify
 
 
 # ---------- État de session ----------
@@ -32,26 +33,25 @@ def init_state():
 
 # ---------- Actions d'indexation ----------
 
-def run_extraction(pdf_file) -> bool:
-    """Sauvegarde le PDF uploadé puis lance extract.py."""
+def run_extraction(pdf_file, *, document_id: str, equipment_type: str, groups: list[str]) -> bool:
+    """Enregistre le PDF chargé dans le manifeste puis extrait les documents modifiés."""
     try:
+        from maintidoc.corpus import register_document
+        from maintidoc.extract import run_extraction as do_extract, summarize
+
         RAW_DIR.mkdir(parents=True, exist_ok=True)
-        target = RAW_DIR / "uploaded.pdf"
+        target = RAW_DIR / Path(pdf_file.name).name
         target.write_bytes(pdf_file.getbuffer())
-
-        # Copier aussi sous le nom attendu par config.py
-        PDF_PATH.write_bytes(pdf_file.getbuffer())
-
-        # Nettoyer les anciennes images
-        if IMAGES_DIR.exists():
-            for f in IMAGES_DIR.glob("*.png"):
-                f.unlink()
-
-        from maintidoc.extract import run_extraction as do_extract
-        result = do_extract()
+        doc = register_document(
+            target,
+            document_id=slugify(document_id) if document_id.strip() else None,
+            equipment_type=equipment_type or "non_classe",
+            access_groups=groups,
+        )
+        totals = summarize(do_extract())
         st.success(
-            f"Extraction OK — {len(result['pages'])} pages, "
-            f"{len(result['tables'])} tableaux, {len(result['images'])} images."
+            f"« {doc.document_id} » enregistré. Corpus : {totals['documents']} document(s), "
+            f"{totals['pages']} pages, {totals['tables']} tableaux, {totals['images']} images."
         )
         return True
     except Exception as e:
@@ -60,14 +60,10 @@ def run_extraction(pdf_file) -> bool:
 
 
 def run_indexing() -> bool:
-    """Lance l'indexation LlamaIndex (texte + CLIP)."""
+    """Reconstruit l'index LlamaIndex (texte BGE-M3 + images CLIP) de tout le corpus."""
     try:
-        # Reset Chroma pour éviter les conflits d'embedding
-        import shutil
-        if CHROMA_DIR.exists():
-            shutil.rmtree(CHROMA_DIR, ignore_errors=True)
-
         from maintidoc.index_llama import build_all
+
         build_all()
         st.session_state.indexed = True
         st.success("Indexation terminée.")
@@ -77,10 +73,25 @@ def run_indexing() -> bool:
         return False
 
 
+@st.cache_resource
+def _store():
+    from maintidoc.maintenance_store import MaintenanceStore
+
+    return MaintenanceStore()
+
+
+def get_user_groups(user_id: str) -> list[str]:
+    """Groupes documentaires lus côté serveur (base de maintenance)."""
+    try:
+        return _store().get_user_groups(user_id)
+    except Exception:
+        return []
+
+
 # ---------- Affichage d'une réponse ----------
 
-def render_sources(tool_calls, question: str, tool_results=None):
-    """Affiche les outils, leurs résultats sourcés et les images pertinentes."""
+def render_sources(tool_calls, question: str, tool_results=None, groups=None):
+    """Affiche les outils, leurs résultats sourcés et les images autorisées."""
     tool_results = tool_results or []
     if not tool_calls and not tool_results:
         return
@@ -97,37 +108,37 @@ def render_sources(tool_calls, question: str, tool_results=None):
             paths = re.findall(r"chemin:\s*(.+)", result["content"])
             for raw_path in paths:
                 path = resolve_path(raw_path.strip())
-                if path.exists():
+                # Contrôle d'accès à l'affichage, en plus du filtre de recherche.
+                if path.exists() and image_is_authorized(path, groups):
                     st.image(str(path), caption=path.name, width=320)
 
     # Si un outil CLIP a été utilisé, afficher les images
     if any(tc["name"] == "search_clip" for tc in tool_calls):
         with st.expander("🖼️ Images pertinentes", expanded=True):
-            _show_clip_images(question)
+            _show_clip_images(question, groups)
 
 
-def _show_clip_images(question: str, n: int = 3):
-    """Interroge la collection CLIP et affiche les images retournées."""
+def _show_clip_images(question: str, groups, n: int = 3):
+    """Recherche CLIP limitée aux documents autorisés, puis affichage."""
     try:
-        import chromadb
-        from sentence_transformers import SentenceTransformer
-        from maintidoc.config import COLLECTION_IMAGES, CLIP_MODEL
+        from maintidoc import vector_store
+        from maintidoc.rag import citation_label
 
-        client = chromadb.PersistentClient(path=str(CHROMA_DIR))
-        coll = client.get_collection(COLLECTION_IMAGES)
-        clip = SentenceTransformer(CLIP_MODEL)
-        emb = clip.encode(question, normalize_embeddings=True).tolist()
-        res = coll.query(query_embeddings=[emb], n_results=n)
-
-        cols = st.columns(len(res["ids"][0]))
-        for i, col in enumerate(cols):
-            meta = res["metadatas"][0][i]
+        hits = vector_store.query_images(
+            vector_store.embed_clip_text(question), groups=groups, n=n
+        )
+        if not hits:
+            st.caption("(aucune image autorisée)")
+            return
+        cols = st.columns(len(hits))
+        for hit, col in zip(hits, cols):
+            meta = hit["metadata"]
             path = resolve_path(meta.get("image_path", ""))
             with col:
-                if path.exists():
-                    st.image(str(path), caption=f"page {meta.get('page')}", use_container_width=True)
+                if path.exists() and image_is_authorized(path, groups):
+                    st.image(str(path), caption=citation_label(meta), use_container_width=True)
                 else:
-                    st.caption(f"(image absente : {path.name})")
+                    st.caption(f"(image indisponible : {path.name})")
     except Exception as e:
         st.caption(f"(impossible d'afficher les images : {e})")
 
@@ -141,13 +152,90 @@ def render_uncited_warning(uncited: list[str]):
         )
 
 
+STATUS_DISPLAY = {
+    "answered": ("✅", "Réponse sourcée"),
+    "needs_clarification": ("❓", "Clarification nécessaire"),
+    "abstained": ("⛔", "Pas de réponse fondée"),
+}
+CONTENT_TYPE_LABELS = {
+    "text": "passage", "table": "tableau",
+    "image_description": "figure (description)", "image": "figure",
+}
+
+
+def _render_evidence(evidence: dict, groups):
+    st.markdown(
+        f"**{evidence['ref']} · {evidence['document_id']} p.{evidence['page']} "
+        f"{evidence['element_id']}** — {CONTENT_TYPE_LABELS.get(evidence['content_type'], evidence['content_type'])} · "
+        f"recherche : {', '.join(evidence['retrievers'])} · "
+        f"pertinence : {evidence['rerank_score'] if evidence['rerank_score'] is not None else '—'}"
+    )
+    path = evidence.get("image_path")
+    if path and image_is_authorized(path, groups) and resolve_path(path).exists():
+        st.image(str(resolve_path(path)), width=320)
+    st.text(evidence["text"][:1500])
+
+
+def render_structured(result: dict, groups):
+    """Affiche une réponse structurée (étape 2) : statut, citations, incertitudes, preuves."""
+    answer = result["answer"]
+    icon, label = STATUS_DISPLAY.get(answer["status"], ("ℹ️", answer["status"]))
+    st.markdown(f"**{icon} {label}**")
+    st.markdown(answer["answer"])
+    if answer.get("clarification_question"):
+        st.info(f"**Question de clarification :** {answer['clarification_question']}", icon="❓")
+
+    observation = result.get("visual_observation")
+    if observation:
+        with st.expander("📷 Observation visuelle (photo — pas une source documentaire)", expanded=False):
+            st.markdown(observation["description"])
+            if observation.get("visible_text"):
+                st.caption(f"Texte visible : {observation['visible_text']}")
+            st.caption(
+                f"Équipement identifié : {'oui' if observation['equipment_identified'] else 'non'} · "
+                f"Photo lisible : {'oui' if observation['image_legible'] else 'non'} · "
+                f"Correspondance avec la figure : {observation['matches_reference']}"
+            )
+
+    if answer.get("uncertainties"):
+        st.warning("**Incertitudes**\n\n" + "\n".join(f"- {u}" for u in answer["uncertainties"]))
+    if answer.get("proposed_action"):
+        st.caption(f"Action proposée : {answer['proposed_action']}")
+
+    cited_keys = {(c["document_id"], c["page"], c["element_id"]) for c in answer.get("citations", [])}
+    cited = [e for e in result.get("evidence", [])
+             if (e["document_id"], e["page"], e["element_id"]) in cited_keys]
+    others = [e for e in result.get("evidence", []) if e not in cited]
+    if cited:
+        st.markdown("**Sources citées**")
+        for e in cited:
+            with st.expander(f"📄 {e['document_id']} — page {e['page']} — {e['element_id']}"):
+                _render_evidence(e, groups)
+    if others:
+        with st.expander(f"🔎 Autres extraits retrouvés, non cités ({len(others)})"):
+            for e in others:
+                _render_evidence(e, groups)
+                st.divider()
+    run = result["run"]
+    st.caption(
+        f"Modèle {run['llm_model']}"
+        + (f" · VLM {run['vlm_model']}" if run.get("vlm_model") else "")
+        + f" · prompts {', '.join(run['prompts'].values())} · reranker {run['reranker']}"
+        f" · index {run['index_version']} · {run['llm_calls']} appel(s) modèle · {run['latency_s']} s"
+    )
+
+
 def render_message(msg: dict):
     with st.chat_message(msg["role"]):
+        if msg.get("structured"):
+            render_structured(msg["structured"], st.session_state.get("user_groups", []))
+            return
         st.markdown(msg["content"])
         render_uncited_warning(msg.get("uncited_sentences", []))
         if msg["role"] == "assistant" and msg.get("tool_calls"):
             render_sources(
-                msg["tool_calls"], msg.get("question", ""), msg.get("tool_results", [])
+                msg["tool_calls"], msg.get("question", ""), msg.get("tool_results", []),
+                st.session_state.get("user_groups", []),
             )
         if msg.get("workflow_state"):
             state = msg["workflow_state"]
@@ -352,7 +440,12 @@ def main():
         user_id = st.selectbox(
             "Utilisateur",
             ["tech-demo", "readonly-demo", "no-access-demo"],
-            disabled=not workflow_mode,
+        )
+        user_groups = get_user_groups(user_id)
+        st.session_state.user_groups = user_groups
+        st.caption(
+            "Groupes documentaires : "
+            + (", ".join(f"`{g}`" for g in user_groups) or "**aucun** (aucun document visible)")
         )
         equipment_id = st.selectbox(
             "Équipement",
@@ -362,21 +455,36 @@ def main():
         if workflow_mode:
             st.success("Multi-agent + MCP HTTP actifs", icon="✅")
         else:
-            st.info("Mode documentaire uniquement", icon="📚")
+            st.info("Mode documentaire : réponse structurée et sourcée", icon="📚")
 
         with st.expander("📚 Base documentaire", expanded=not st.session_state.indexed):
-            uploaded = st.file_uploader("Charger un PDF", type=["pdf"])
+            manifest = load_manifest()
+            st.caption(
+                f"{len(manifest)} document(s) au manifeste : "
+                + ", ".join(f"`{d.document_id}`" for d in manifest)
+            )
+            uploaded = st.file_uploader("Ajouter un PDF au corpus", type=["pdf"])
+            if uploaded is not None:
+                new_doc_id = st.text_input(
+                    "Identifiant du document", value=slugify(Path(uploaded.name).stem)
+                )
+                new_equipment = st.text_input("Type d'équipement", value="pompe")
+                new_groups = st.multiselect(
+                    "Groupes autorisés", ["maintenance", "lecture"], default=["maintenance"]
+                )
             col1, col2 = st.columns(2)
             with col1:
                 extract_btn = st.button(
-                    "Extraire", disabled=uploaded is None, use_container_width=True
+                    "Extraire",
+                    disabled=uploaded is None or not new_groups,
+                    use_container_width=True,
                 )
             with col2:
                 index_btn = st.button(
                     "Indexer", disabled=not EXTRACTED.exists(), use_container_width=True
                 )
             st.caption(
-                f"PDF {'✓' if PDF_PATH.exists() else '—'} · "
+                f"PDF {'✓' if any(d.pdf_path.exists() for d in manifest) else '—'} · "
                 f"Extraction {'✓' if EXTRACTED.exists() else '—'} · "
                 f"Index {'✓' if st.session_state.indexed else '—'}"
             )
@@ -390,7 +498,7 @@ def main():
             st.session_state.last_workflow_state = None
             st.rerun()
 
-    mode_label = "LangGraph multi-agent + MCP HTTP" if workflow_mode else "RAG documentaire"
+    mode_label = "LangGraph multi-agent + MCP HTTP" if workflow_mode else "RAG multimodal + reranking + VLM"
     st.markdown(
         f"""
         <div class="hero">
@@ -410,7 +518,12 @@ def main():
     # ----- Actions -----
     if extract_btn and uploaded:
         with st.spinner("Extraction en cours…"):
-            run_extraction(uploaded)
+            run_extraction(
+                uploaded,
+                document_id=new_doc_id,
+                equipment_type=new_equipment,
+                groups=new_groups,
+            )
 
     if index_btn:
         with st.spinner("Indexation LlamaIndex en cours (peut prendre 1–3 min)…"):
@@ -480,7 +593,8 @@ def main():
 
         with left, st.chat_message("assistant"):
             uncited: list[str] = []
-            with st.spinner("L'agent réfléchit…"):
+            structured = None
+            with st.spinner("Recherche des sources et rédaction de la réponse…"):
                 try:
                     if workflow_mode:
                         from maintidoc.workflow import get_workflow
@@ -512,19 +626,24 @@ def main():
                             + workflow_state.get("specialist_tool_results", [])
                         )
                     else:
-                        from maintidoc.agent import answer as agent_answer
-                        result = agent_answer(question, photo_path=photo_path)
-                        answer_text = result["answer"]
-                        tool_calls = result.get("tool_calls", [])
-                        tool_results = result.get("tool_results", [])
-                        uncited = result.get("uncited_sentences", [])
+                        # Étape 2 : réponse structurée (preuves RRF + reranking, VLM, vérification)
+                        from maintidoc.answering import answer_question
+                        structured = answer_question(
+                            display_question,
+                            groups=user_groups,
+                            photo_path=photo_path,
+                            ocr_text=st.session_state.ocr_text,
+                        ).model_dump()
+                        answer_text = structured["answer"]["answer"]
+                        tool_calls = []
+                        tool_results = []
                         workflow_state = None
                 except Exception as e:
                     st.error(f"Erreur agent : {e}")
                     # Fallback : RAG simple
                     try:
                         from maintidoc.rag import answer as rag_answer
-                        r = rag_answer(question)
+                        r = rag_answer(question, groups=user_groups)
                         answer_text = r["answer"]
                         tool_calls = []
                         tool_results = []
@@ -535,10 +654,13 @@ def main():
                         tool_results = []
                         workflow_state = None
 
-            st.markdown(answer_text)
-            render_uncited_warning(uncited)
+            if structured:
+                render_structured(structured, user_groups)
+            else:
+                st.markdown(answer_text)
+                render_uncited_warning(uncited)
             if tool_calls:
-                render_sources(tool_calls, question, tool_results)
+                render_sources(tool_calls, question, tool_results, user_groups)
             if workflow_state:
                 render_mcp_context(workflow_state)
 
@@ -548,6 +670,7 @@ def main():
             "tool_calls": tool_calls,
             "tool_results": tool_results,
             "uncited_sentences": uncited,
+            "structured": structured,
             "question": question,
             "workflow_state": workflow_state,
             "ocr_text": result.get("ocr_text", st.session_state.ocr_text) if 'result' in locals() else st.session_state.ocr_text,

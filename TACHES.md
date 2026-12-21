@@ -42,11 +42,19 @@ Chaque tâche indique les fichiers concernés et un critère « Terminé quand �
 
 ---
 
-## Phase 1 — Socle prêt pour plusieurs documents (étape 1)
+## Phase 1 — Socle prêt pour plusieurs documents (étape 1) — 1.1 à 1.4 ✅ le 21/12/2026
 
-- [ ] **1.1 Schéma de métadonnées par élément**
+> Bilan : manifeste `config/corpus.yaml` + `corpus.py` ; extraction multi-PDF incrémentale
+> (`extracted.json` format 2, images dans `data/images/<document_id>/`) ; métadonnées complètes
+> sur les 135 éléments ; citations `[Source N | manuel_pompe_adh p.9 table_9_0]` ; groupes
+> utilisateurs (`user_groups`) lus côté serveur, filtre `access__<groupe>` dans la requête +
+> revérification ; BGE-M3 et CLIP multilingue ; accès base isolé dans `vector_store.py`.
+> Décision 1.5 : ChromaDB conservé (accepté pour la Partie I, pas de service à déployer) ;
+> migration possible plus tard en ne réécrivant que `vector_store.py`.
+
+- [x] **1.1 Schéma de métadonnées par élément**
   - Chaque passage, tableau ou image indexé porte : `document_id`, `document_title`, `document_version`, `page`, `element_id` (ex. `table_9_0`, `figure_18_2`), `equipment_type` (ex. `pompe`, `moteur`), `access_groups` (liste ou chaîne séparée par virgules).
-  - `extract.py` : accepter **une liste de PDF** et un petit fichier de description, par exemple `data/corpus.yaml` :
+  - `extract.py` : accepter **une liste de PDF** et un petit fichier de description, par exemple `config/corpus.yaml` (versionné ; `data/` est ignoré par Git) :
     ```yaml
     - path: data/raw/Pompes_centrifuges_horizontales.pdf
       document_id: manuel_pompe_adh
@@ -57,48 +65,56 @@ Chaque tâche indique les fichiers concernés et un critère « Terminé quand �
   - Pour l'instant, une seule entrée dans ce fichier.
   - Terminé quand : chaque chunk de Chroma (ou Qdrant) possède ces champs.
 
-- [ ] **1.2 Citations « document + page + élément »**
+- [x] **1.2 Citations « document + page + élément »**
   - `format_context` et les réponses affichent `[manuel_pompe_adh p.9 table_9_0]` au lieu de `page 9`.
 
-- [ ] **1.3 Filtrage par groupe d'accès**
+- [x] **1.3 Filtrage par groupe d'accès**
   - Ajouter le groupe des utilisateurs dans `maintenance_store.py` (ou un module `users.py`).
   - Appliquer le filtre `access_groups` **dans la requête vectorielle** (`where=`), puis revérifier avant l'affichage des images et des passages.
   - Terminé quand : un test montre qu'un utilisateur sans le groupe ne reçoit aucun passage du document.
 
-- [ ] **1.4 Embeddings multilingues**
+- [x] **1.4 Embeddings multilingues**
   - `config.py` : `EMBED_MODEL_TEXT = "BAAI/bge-m3"`, puis réindexer.
   - Optionnel : CLIP multilingue (`sentence-transformers/clip-ViT-B-32-multilingual-v1` pour le texte, avec `clip-ViT-B-32` pour les images).
 
-- [ ] **1.5 Base vectorielle (décision à prendre)**
+- [x] **1.5 Base vectorielle — décision du 21/12/2026 : ChromaDB conservé**
   - Soit migrer vers **Qdrant** (demandé par la feuille de route), via `docker run qdrant/qdrant` et `llama-index-vector-stores-qdrant`.
   - Soit garder ChromaDB et justifier ce choix dans le rapport (accepté pour la Partie I).
-  - Isoler l'accès dans un module `vector_store.py` pour pouvoir changer de base sans toucher le reste.
+  - [x] Isoler l'accès dans un module `vector_store.py` pour pouvoir changer de base sans toucher le reste.
 
 ---
 
 ## Phase 2 — Multimodal, reranking, sorties structurées (étape 2)
 
-- [ ] **2.1 Fusion RRF texte + image**
+> ✅ **Terminée le 21/12/2026.** Tests unitaires `tests/test_phase2.py` : 27/27 ; validation réelle `tests/validate_phase2.py` : 9/9 (rapport `PHASE2_TEST_REPORT.md`).
+> Modules : `retrieval.py` (RRF + reranker), `vlm.py` (qwen2.5vl:3b), `schemas.py`, `answering.py`, `prompts.py` + dossier `prompts/`.
+> Limites connues :
+> - le VLM 3B se trompe d'équipement (pompe de la figure p.6 décrite comme « alternateur ») → le système passe correctement en `needs_clarification`, mais un modèle 7B ou un GPU donnerait de meilleures observations ;
+> - latence CPU de 2 à 4 min par réponse, très au-dessus de la cible de 60 s ;
+> - `RERANK_MIN_SCORE = 0.05` est provisoire : à calibrer avec le jeu d'évaluation (phase 5) ;
+> - le VLM est branché dans l'agent dépanneur (`run_troubleshooter`), le nœud LangGraph dédié viendra en 3.1.
+
+- [x] **2.1 Fusion RRF texte + image**
   - Nouveau module `retrieval.py` : recherche texte (BGE-M3), recherche visuelle (CLIP) et lexicale, fusionnées avec Reciprocal Rank Fusion (`score = Σ 1/(60 + rang)`).
   - L'agent et l'outil MCP `search_multimodal_documentation` utilisent ce module.
 
-- [ ] **2.2 Reranker de base (sans fine-tuning)**
+- [x] **2.2 Reranker de base (sans fine-tuning)**
   - Modèle : `BAAI/bge-reranker-v2-m3` (CrossEncoder de sentence-transformers).
   - Reclasser les 20 meilleurs candidats RRF et garder les 5 premiers.
   - Option de configuration `RERANKER = none | base | finetuned` pour les comparaisons futures.
 
-- [ ] **2.3 Intégrer le VLM**
+- [x] **2.3 Intégrer le VLM**
   - `ollama pull qwen2.5vl:7b` (ou Qwen2.5-VL-3B si le CPU est trop lent).
   - Nouveau module `vlm.py` : `analyze_image(photo_path, question, context_images) -> observation`.
   - Le VLM reçoit la photo de l'utilisateur et les figures récupérées, puis décrit ce qu'il observe (voyant, plaque signalétique, pièce).
   - Brancher ce module dans l'agent dépanneur (`multi_agent.py`) quand `photo_path` est fourni.
   - Terminé quand : une photo de panneau produit une observation visuelle **distincte** des faits documentaires dans la réponse.
 
-- [ ] **2.4 Prompts versionnés**
+- [x] **2.4 Prompts versionnés**
   - Créer `prompts/answer_v1.yaml`, `visual_analysis_v1.yaml`, `evidence_check_v1.yaml` et `ticket_draft_v1.yaml`.
   - Retirer les prompts écrits en dur dans `rag.py`, `agent.py` et `multi_agent.py`, et les charger depuis ces fichiers.
 
-- [ ] **2.5 Sortie structurée Pydantic**
+- [x] **2.5 Sortie structurée Pydantic**
   - Nouveau module `schemas.py` :
     ```python
     class Citation(BaseModel): document_id: str; page: int; element_id: str
@@ -113,12 +129,12 @@ Chaque tâche indique les fichiers concernés et un critère « Terminé quand �
   - Utiliser `llm.with_structured_output(Answer)` ou un parsing validé avec une nouvelle tentative.
   - Enregistrer avec chaque réponse : `model_version`, `prompt_version`, `reranker_version`, `index_version`.
 
-- [ ] **2.6 Vérification des citations et gestion de l'incertitude**
+- [x] **2.6 Vérification des citations et gestion de l'incertitude**
   - Nœud `evidence_check` : chaque citation doit appartenir aux éléments réellement récupérés, sinon la retirer ou passer en `needs_clarification`.
   - Abstention ou clarification si : aucune source, image illisible, équipement non identifié, sources contradictoires.
   - Terminé quand : une image floue donne `status="needs_clarification"` avec une question précise.
 
-- [ ] **2.7 Mettre à jour Streamlit (V2)**
+- [x] **2.7 Mettre à jour Streamlit (V2)**
   - Afficher la réponse structurée : citations cliquables (document, page, figure), incertitudes, question de clarification, images citées.
 
 ---
