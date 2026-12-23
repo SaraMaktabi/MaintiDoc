@@ -13,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+# Journal d'audit des tests : jamais dans logs/ du projet.
+os.environ.setdefault("MAINTIDOC_AUDIT_LOG", os.path.join(tempfile.gettempdir(), "maintidoc-tests-audit.jsonl"))
 
 # Secret réservé aux tests ; en dehors des tests il vient de l'environnement ou de .env.
 os.environ.setdefault("MAINTIDOC_APPROVAL_SECRET", "test-only-secret-" + "x" * 32)
@@ -36,6 +38,14 @@ from maintidoc.security import (
 from maintidoc.workflow.graph import build_workflow_graph
 from maintidoc.workflow.service import MaintenanceWorkflow
 from maintidoc.warranty_service import check_warranty
+from tests.workflow_fakes import (
+    FakeLLM,
+    FakeMCPClient,
+    FakeRetriever,
+    fake_vlm,
+    fake_warranty,
+    groups_for,
+)
 
 
 class ApprovalSecurityTests(unittest.TestCase):
@@ -276,59 +286,16 @@ class MultiAgentArchitectureTests(unittest.TestCase):
         )
 
 
-class FakeMCPClient:
-    created: list[dict] = []
-    open_tickets: list[dict] = []
-
-    def __init__(self, user_id: str):
-        self.user_id = user_id
-
-    def get_equipment_history(self, equipment_id: str):
-        return [{
-            "event_date": "2026-09-18",
-            "action": "Inspection",
-            "description": "Vibrations légères observées.",
-            "technician": "TECH-04",
-        }]
-
-    def get_open_tickets(self, equipment_id: str):
-        return list(self.open_tickets)
-
-    def create_ticket(self, equipment_id, title, description, approval_token):
-        verify_approval_token(
-            approval_token,
-            expected_user_id=self.user_id,
-            equipment_id=equipment_id,
-            title=title,
-            description=description,
-        )
-        ticket = {
-            "ticket_id": f"FAKE-{len(self.created) + 1}",
-            "equipment_id": equipment_id,
-            "title": title,
-            "description": description,
-            "status": "OPEN",
-        }
-        self.created.append(ticket)
-        return ticket
-
-
-def fake_analyzer(question: str, photo_path: str | None):
-    return {
-        "answer": "Vérifier les roulements et la fixation [Source 1].",
-        "tool_calls": [{"name": "search_text", "args": {"query": question}}],
-        "tool_results": [{"name": "search_text", "content": "page 25"}],
-        "error": None,
-    }
-
-
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
-        FakeMCPClient.created = []
-        FakeMCPClient.open_tickets = []
+        FakeMCPClient.reset()
         graph = build_workflow_graph(
-            analyzer=fake_analyzer,
+            llm=FakeLLM(),
+            vlm=fake_vlm(),
+            retriever=FakeRetriever(),
+            groups_provider=groups_for,
             client_factory=FakeMCPClient,
+            warranty_agent=fake_warranty,
             checkpointer=InMemorySaver(),
         )
         self.workflow = MaintenanceWorkflow(graph)

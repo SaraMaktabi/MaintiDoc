@@ -17,6 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+# Journal d'audit des tests : jamais dans logs/ du projet.
+os.environ.setdefault("MAINTIDOC_AUDIT_LOG", os.path.join(tempfile.gettempdir(), "maintidoc-tests-audit.jsonl"))
 os.environ.setdefault("MAINTIDOC_APPROVAL_SECRET", "test-only-secret-" + "x" * 32)
 
 from maintidoc.answering import answer_question, check_citations, is_out_of_scope
@@ -94,8 +96,15 @@ class PromptTests(unittest.TestCase):
             self.assertTrue(prompt.system or prompt.extra)
 
     def test_required_prompts_exist(self):
-        for prompt_id in ("answer", "visual_analysis", "evidence_check", "ticket_draft"):
-            self.assertEqual(load_prompt(prompt_id).ref, f"{prompt_id}_v1")
+        expected = {
+            "answer": "answer_v2",              # v2 : preuves encadrées par <document>
+            "visual_analysis": "visual_analysis_v1",
+            "evidence_check": "evidence_check_v2",
+            "ticket_draft": "ticket_draft_v1",
+            "orchestrator_plan": "orchestrator_plan_v1",
+        }
+        for prompt_id, ref in expected.items():
+            self.assertEqual(load_prompt(prompt_id).ref, ref)
 
     def test_render_replaces_only_given_keys(self):
         self.assertEqual(render("{a} et {b} et {x:1}", a="A"), "A et {b} et {x:1}")
@@ -173,11 +182,14 @@ class AnswerPipelineTests(unittest.TestCase):
             [("manuel_pompe_adh", 9, "table_9_0")],
         )
         self.assertIn("[manuel_pompe_adh p.9 table_9_0]", result.answer.answer)
-        self.assertEqual(result.run.prompts["answer"], "answer_v1")
-        self.assertEqual(result.run.prompts["evidence_check"], "evidence_check_v1")
+        self.assertEqual(result.run.prompts["answer"], "answer_v2")
+        self.assertEqual(result.run.prompts["evidence_check"], "evidence_check_v2")
         self.assertEqual(result.run.reranker, "base:test")
         self.assertEqual(llm.calls, ["LLMAnswer", "EvidenceCheck"])
-        self.assertIn("[E1] (manuel_pompe_adh p.9 table_9_0, tableau)", llm.users["LLMAnswer"])
+        self.assertIn(
+            '<document ref="E1" source="manuel_pompe_adh p.9 table_9_0" type="tableau">',
+            llm.users["LLMAnswer"],
+        )
 
     def test_no_group_abstains_without_any_model_call(self):
         llm, retriever = FakeLLM(), fake_retriever()

@@ -81,3 +81,16 @@ EVIDENCE_LLM_CHECK = os.getenv("MAINTIDOC_EVIDENCE_LLM_CHECK", "1") == "1"
 
 # Prompts versionnés
 PROMPTS_DIR = ROOT / "prompts"
+
+# Budgets par demande (cahier des charges §9), appliqués par le code.
+# Sur CPU, une réponse prend plusieurs minutes : augmenter MAINTIDOC_BUDGET_SECONDS
+# dans .env pour la démonstration locale.
+BUDGET_MAX_MCP_CALLS = int(os.getenv("MAINTIDOC_BUDGET_MCP_CALLS", "3"))
+BUDGET_MAX_MODEL_CALLS = int(os.getenv("MAINTIDOC_BUDGET_MODEL_CALLS", "6"))
+BUDGET_MAX_SECONDS = float(os.getenv("MAINTIDOC_BUDGET_SECONDS", "60"))
+LLM_MAX_TOKENS = int(os.getenv("MAINTIDOC_LLM_MAX_TOKENS", "600"))   # tokens générés
+LLM_CONTEXT = int(os.getenv("MAINTIDOC_LLM_CONTEXT", "8192"))        # fenêtre de contexte
+
+# Journal d'audit : métadonnées seulement ; contenu brut uniquement si MAINTIDOC_LOG_CONTENT=1.
+AUDIT_LOG = Path(os.getenv("MAINTIDOC_AUDIT_LOG", ROOT / "logs" / "audit.jsonl"))
+AUDIT_LOG_CONTENT = os.getenv("MAINTIDOC_LOG_CONTENT", "0") == "1"

@@ -9,6 +9,8 @@ Usage :
     uv run python -m maintidoc.main ask-photo "question" photo.jpg (idem + analyse VLM)
     uv run python -m maintidoc.main rag "votre question"          (RAG simple de référence)
     uv run python -m maintidoc.main agent "votre question"        (agent LangChain)
+    uv run python -m maintidoc.main workflow "question" [--equipment ID] [--photo p.jpg]
+                                     [--approve | --reject]       (graphe LangGraph, étape 3)
 
 Option commune : --user <id> (défaut tech-demo). Les groupes documentaires de
 l'utilisateur sont lus dans la base de maintenance et limitent la recherche.
@@ -87,7 +89,7 @@ def cmd_ask() -> None:
         sys.exit(1)
     question = " ".join(sys.argv[2:])
     print(f"\n>>> {question}")
-    _print_result(answer_question(question, groups=_groups()))
+    _print_result(answer_question(question, groups=_groups(), user_id=USER_ID))
 
 
 def cmd_ask_photo() -> None:
@@ -102,7 +104,7 @@ def cmd_ask_photo() -> None:
     ocr = _ocr_photo(photo)
     print(f"\n>>> {question}  (photo : {photo})")
     _print_result(answer_question(
-        question, groups=_groups(), photo_path=photo,
+        question, groups=_groups(), photo_path=photo, user_id=USER_ID,
         ocr_text="" if ocr.startswith("(OCR indisponible") else ocr,
     ))
 
@@ -138,6 +140,57 @@ def cmd_agent() -> None:
             print(f"- {tc['name']}({tc['args']})")
 
 
+def cmd_workflow() -> None:
+    """Graphe LangGraph complet ; l'approbation du ticket se fait par --approve/--reject."""
+    import json
+
+    from maintidoc.workflow import get_workflow
+
+    equipment_id = _pop_option("--equipment", "PUMP-ADH-140-02")
+    photo_path = _pop_option("--photo")
+    approve = bool(_pop_option("--approve", False, flag=True))
+    reject = bool(_pop_option("--reject", False, flag=True))
+    if len(sys.argv) < 3:
+        print('Usage : uv run python -m maintidoc.main workflow "question" [--equipment ID] '
+              "[--photo p.jpg] [--approve | --reject]")
+        sys.exit(1)
+    question = " ".join(sys.argv[2:])
+    workflow = get_workflow()
+    result = workflow.start(
+        user_id=USER_ID, equipment_id=equipment_id, question=question, photo_path=photo_path,
+    )
+    state = result["state"]
+    print(f"\n>>> {question}  ({USER_ID} · {equipment_id})\n")
+    print(f"Plan : {state.get('orchestrator_plan', '-')}")
+    if state.get("answer_result"):
+        _print_result(_as_result(state["answer_result"]))
+    if result["status"] == "awaiting_approval":
+        draft = result["approval_request"]["draft"]
+        print(f"\n=== Brouillon de ticket (en attente d'approbation) ===\n{draft['title']}\n")
+        print(draft["description"])
+        if not (approve or reject):
+            print("\n(Relancer avec --approve ou --reject pour décider ; aucun ticket créé.)")
+            return
+        result = workflow.resume(
+            thread_id=result["thread_id"],
+            action="approve" if approve else "reject",
+            user_id=USER_ID,
+            draft_hash=result["approval_request"]["draft_hash"],
+        )
+        state = result["state"]
+    print(f"\n=== Résultat ===\n{state.get('final_answer', '')}")
+    print(f"Outils : {', '.join(state.get('tool_trace', [])) or '-'}")
+    print(f"Budget : {json.dumps(state.get('usage', {}))}")
+    if state.get("security_events"):
+        print(f"Sécurité : {', '.join(state['security_events'])}")
+
+
+def _as_result(data: dict):
+    from maintidoc.schemas import AnswerResult
+
+    return AnswerResult(**data)
+
+
 COMMANDS = {
     "extract": cmd_extract,
     "index": cmd_index,
@@ -146,6 +199,7 @@ COMMANDS = {
     "ask-photo": cmd_ask_photo,
     "rag": cmd_rag,
     "agent": cmd_agent,
+    "workflow": cmd_workflow,
 }
 
 

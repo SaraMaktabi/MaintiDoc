@@ -18,3 +18,4 @@ chroma_db/
 
 # Cache uv local
 .uv-cache/
+logs/

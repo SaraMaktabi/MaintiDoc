@@ -18,7 +18,9 @@ from maintidoc.agent import (
     _search_clip_impl,
     _search_clip_photo_impl,
 )
-from maintidoc.maintenance_store import MaintenanceStore
+from maintidoc.audit import log_event
+from maintidoc.maintenance_store import AuthorizationError, MaintenanceStore
+from maintidoc.security import ApprovalError
 from maintidoc.retrieval import retrieve_evidence
 
 
@@ -46,16 +48,38 @@ def _caller(ctx: Context | None = None) -> str:
     return os.getenv("MAINTIDOC_MCP_USER_ID", "anonymous")
 
 
+def _audited(tool: str, user_id: str, equipment_id: str | None, call):
+    """Exécute un outil et journalise l'appel (métadonnées seulement)."""
+    try:
+        result = call()
+    except (AuthorizationError, ApprovalError) as exc:
+        log_event(
+            "mcp_access_denied", tool=tool, user_id=user_id,
+            equipment_id=equipment_id, reason=type(exc).__name__,
+        )
+        raise
+    log_event("mcp_call", tool=tool, user_id=user_id, equipment_id=equipment_id)
+    return result
+
+
 @mcp.tool()
 def get_equipment_history(equipment_id: str, ctx: Context) -> list[dict]:
     """Retourne les dernières interventions autorisées pour un équipement."""
-    return store.get_equipment_history(_caller(ctx), equipment_id)
+    user_id = _caller(ctx)
+    return _audited(
+        "get_equipment_history", user_id, equipment_id,
+        lambda: store.get_equipment_history(user_id, equipment_id),
+    )
 
 
 @mcp.tool()
 def get_open_tickets(equipment_id: str, ctx: Context) -> list[dict]:
     """Retourne les tickets ouverts ou en cours pour un équipement."""
-    return store.get_open_tickets(_caller(ctx), equipment_id)
+    user_id = _caller(ctx)
+    return _audited(
+        "get_open_tickets", user_id, equipment_id,
+        lambda: store.get_open_tickets(user_id, equipment_id),
+    )
 
 
 def _search_evidence(query: str, *, groups: list[str], photo_path: str | None) -> str:
@@ -87,7 +111,12 @@ def search_multimodal_documentation(
     Seuls les documents autorisés pour les groupes de l'appelant sont consultés ;
     les groupes sont lus côté serveur, jamais fournis par le client.
     """
-    groups = store.get_user_groups(_caller(ctx))
+    user_id = _caller(ctx)
+    groups = store.get_user_groups(user_id)
+    log_event(
+        "mcp_call", tool="search_multimodal_documentation", user_id=user_id,
+        content_type=content_type, denied=not groups or None,
+    )
     if content_type == "auto":
         return _search_evidence(query, groups=groups, photo_path=photo_path or None)
     if content_type == "photo" and photo_path:
@@ -109,12 +138,16 @@ def create_ticket(
     ctx: Context,
 ) -> dict:
     """Crée un ticket uniquement avec une approbation humaine valide."""
-    return store.create_ticket(
-        caller_user_id=_caller(ctx),
-        equipment_id=equipment_id,
-        title=title,
-        description=description,
-        approval_token=approval_token,
+    user_id = _caller(ctx)
+    return _audited(
+        "create_ticket", user_id, equipment_id,
+        lambda: store.create_ticket(
+            caller_user_id=user_id,
+            equipment_id=equipment_id,
+            title=title,
+            description=description,
+            approval_token=approval_token,
+        ),
     )
 
 

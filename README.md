@@ -29,11 +29,20 @@ Le système ne pilote aucun équipement et ne remplace pas un technicien habilit
 - Recherche fusionnée par **Reciprocal Rank Fusion** : sémantique (BGE-M3), lexicale, CLIP texte → figure et CLIP photo → figure ([`retrieval.py`](src/maintidoc/retrieval.py)).
 - **Reranking** des 20 meilleurs candidats par `BAAI/bge-reranker-v2-m3` (`MAINTIDOC_RERANKER=none|base|finetuned`).
 - **Modèle vision-langage** Qwen2.5-VL via Ollama ([`vlm.py`](src/maintidoc/vlm.py)) : la photo du technicien est décrite (voyants, plaque, texte visible), comparée à la figure retrouvée, sans diagnostic. `qwen2.5vl:3b` par défaut (CPU) ; `MAINTIDOC_VLM_MODEL=qwen2.5vl:7b` avec un GPU.
-- **Prompts versionnés** dans [`prompts/`](prompts/) : `answer_v1`, `visual_analysis_v1`, `evidence_check_v1`, `ticket_draft_v1` (+ prompts des agents).
+- **Prompts versionnés** dans [`prompts/`](prompts/) : `answer_v2`, `visual_analysis_v1`, `evidence_check_v2`, `ticket_draft_v1`, `orchestrator_plan_v1` (+ prompts des agents ; les versions v1 restent pour comparaison).
 - **Sortie Pydantic** ([`schemas.py`](src/maintidoc/schemas.py)) : `status` (`answered`, `needs_clarification`, `abstained`), `answer`, `citations` (document, page, élément), `uncertainties`, `clarification_question`, `proposed_action`.
-- **Vérification des preuves** ([`answering.py`](src/maintidoc/answering.py)) : le LLM ne cite que des preuves E1…En réellement transmises ; une référence inventée est retirée ; sans citation valide → abstention ; un second appel (`evidence_check_v1`) signale les affirmations non soutenues et les contradictions (`MAINTIDOC_EVIDENCE_LLM_CHECK=0` pour le désactiver).
+- **Vérification des preuves** ([`answering.py`](src/maintidoc/answering.py)) : le LLM ne cite que des preuves E1…En réellement transmises ; une référence inventée est retirée ; sans citation valide → abstention ; un second appel (`evidence_check_v2`) signale les affirmations non soutenues et les contradictions (`MAINTIDOC_EVIDENCE_LLM_CHECK=0` pour le désactiver).
 - **Incertitude** : abstention sans groupe d'accès, pour une demande hors rôle (pilotage, contournement de sécurité) ou sans preuve pertinente ; clarification si la photo est illisible, l'équipement non identifiable ou les sources contradictoires.
 - **Traçabilité** : chaque réponse enregistre le modèle, le VLM, les versions de prompts, le reranker, la version d'index, le nombre d'appels au modèle et la latence.
+
+### Étape 3 — workflow agentique contrôlé
+
+- **Graphe LangGraph** ([`workflow/graph.py`](src/maintidoc/workflow/graph.py)) dans l'ordre du cahier des charges : vérification des accès → orchestrateur → recherche → analyse de l'image → historique MCP si utile → réponse puis vérification → clarification ou garantie → tickets ouverts → brouillon → approbation humaine (`interrupt`) → création via MCP.
+- **Orchestrateur** : décision du LLM en sortie Pydantic (`RequestPlan` : type de demande, historique, garantie, ticket), avec un routage déterministe de secours.
+- **Budgets appliqués par le code** ([`budget.py`](src/maintidoc/budget.py)) : 3 appels MCP, 6 appels au modèle, 60 s de traitement automatique hors attente humaine ; arrêt propre ou repli sans modèle au-delà.
+- **Protection contre l'injection** ([`guardrails.py`](src/maintidoc/guardrails.py)) : documents, OCR, texte lu sur la photo et réponses MCP encadrés comme données ; passages suspects mis en quarantaine ; liste fermée d'outils MCP ; aucun outil pour le modèle de réponse.
+- **Journal d'audit** ([`audit.py`](src/maintidoc/audit.py)) : métadonnées uniquement (utilisateur, outils, statut, budget, refus, injections) dans `logs/audit.jsonl`.
+- Détails : [`docs/STAGE3_WORKFLOW.md`](docs/STAGE3_WORKFLOW.md).
 
 ## Architecture
 
@@ -160,36 +169,22 @@ L'énoncé propose PGVector/PostgreSQL (Partie I) et la feuille de route Qdrant.
 
 ## Périmètre
 
-La partie 1 reste disponible telle quelle. L'étape 3 ajoute maintenant :
+Étape 3 réalisée : graphe LangGraph complet, orchestrateur LLM avec repli déterministe, serveur et client MCP (Streamable HTTP, `stdio` pour les tests), historique et tickets ouverts, brouillon et interruption pour approbation humaine, jeton lié à l'utilisateur et au contenu exact, permissions serveur et idempotence, budgets, protection contre l'injection et journal d'audit. Conception : [`docs/STAGE3_WORKFLOW.md`](docs/STAGE3_WORKFLOW.md).
 
-- un orchestrateur LangGraph et deux sous-graphes spécialisés ;
-- un agent dépanneur qui utilise le RAG multimodal comme outil ;
-- un agent vérificateur de garantie avec son propre ToolNode ;
-- un serveur et un client MCP en Streamable HTTP, avec `stdio` pour les tests ;
-- quatre outils MCP, dont la recherche documentaire multimodale ;
-- la consultation de l'historique et des tickets ouverts ;
-- la génération d'un brouillon de ticket ;
-- une interruption pour approbation humaine ;
-- un jeton lié à l'utilisateur et au contenu exact ;
-- les permissions serveur et l'idempotence.
-
-La conception détaillée se trouve dans [`docs/STAGE3_WORKFLOW.md`](docs/STAGE3_WORKFLOW.md).
-
-Tests de l'étape 3 :
+Tests de l'étape 3 (sans Ollama) :
 
 ```powershell
-uv run python -m unittest tests.test_stage3 tests.test_streamlit_ui -v
+uv run python -m unittest tests.test_phase3 tests.test_stage3 tests.test_streamlit_ui -v
 ```
 
-Rapport : [`STAGE3_TEST_REPORT.md`](STAGE3_TEST_REPORT.md).
-
-Démonstration CLI complète :
+Démonstration CLI :
 
 ```powershell
+uv run python -m maintidoc.main workflow "La pompe vibre anormalement, que dois-je vérifier ?" --reject
 uv run python scripts/demo_stage3.py --approve
 ```
 
-Le fine-tuning du reranker (phase 5, avec le corpus complet), Telegram/Discord et le déploiement restent à faire.
+Le fine-tuning du reranker et l'évaluation (phase 5, avec le corpus complet), FastAPI, le bot Telegram/Discord et Docker (phase 4) restent à faire.
 
 
 1. Question sur le texte

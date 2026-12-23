@@ -1,52 +1,92 @@
-# Étape 3 — Orchestration multi-agent LangGraph et MCP
+# Étape 3 — Workflow LangGraph, MCP, budgets et sécurité
 
 ## Objectif
 
-Le RAG multimodal de la partie 1 reste la source documentaire. L'étape 3 ajoute un orchestrateur, deux agents spécialisés, un service MCP et une interruption humaine obligatoire avant toute création de ticket.
+Intégrer la consultation documentaire multimodale (étape 2), les outils MCP du service de maintenance et la préparation de tickets dans un workflow contrôlé : chaque étape est un nœud LangGraph, les budgets sont appliqués par le code, les données externes ne sont jamais traitées comme des instructions et aucun ticket n'est créé sans approbation humaine exacte.
 
-## Architecture réalisée
+## Graphe
+
+Le graphe se trouve dans [`src/maintidoc/workflow/graph.py`](../src/maintidoc/workflow/graph.py) et suit l'ordre du cahier des charges (§6).
 
 ```mermaid
 flowchart TD
-    A[Question + photo éventuelle] --> O1[Orchestrateur : plan]
-    O1 --> D[Agent dépanneur]
-    D --> TD[ToolNode]
-    TD -->|Streamable HTTP| MCP[Serveur MCP]
-    MCP --> RAG[RAG multimodal]
-    RAG --> DB[(ChromaDB texte + images)]
-    D <--> L1[Qwen via Ollama]
-
-    D --> G[Agent vérificateur de garantie]
-    G --> TG[ToolNode]
-    TG --> W[Outil de garantie simulé]
-    G <--> L2[Qwen via Ollama]
-
-    G --> H[get_equipment_history via MCP]
-    H --> T[get_open_tickets via MCP]
-    T --> O2[Orchestrateur : synthèse]
-    O2 --> X{Ticket nécessaire et sans doublon ?}
-    X -->|Non| F[Réponse finale]
-    X -->|Oui| B[Brouillon]
-    B --> I[Interrupt : validation humaine]
-    I -->|Refus / validation invalide| F
-    I -->|Approbation exacte| C[create_ticket via MCP]
-    C --> F
+    S([Question + photo + OCR]) --> A[check_access<br/>groupes, rôle, injection dans la question]
+    A -->|refus| F
+    A --> P[plan_request<br/>orchestrateur LLM · orchestrator_plan_v1]
+    P --> R[retrieve<br/>RRF + reranking · quarantaine des injections]
+    R -->|photo| V[analyze_image<br/>VLM · visual_analysis_v1]
+    R -->|historique utile| H[get_history<br/>MCP get_equipment_history]
+    R --> BA
+    V -->|photo inexploitable| CL[clarify]
+    V -->|historique utile| H
+    V --> BA
+    H --> BA[build_answer<br/>answer_v2 · citations vérifiées]
+    BA --> EC[evidence_check<br/>evidence_check_v2]
+    EC -->|clarification nécessaire| CL
+    EC -->|garantie utile| W[verify_warranty<br/>agent garantie + ToolNode]
+    EC -->|ticket envisagé| T
+    EC --> SY
+    W -->|ticket envisagé| T[get_open_tickets<br/>MCP]
+    W --> SY
+    T --> SY[synthesize]
+    SY --> D{decide_ticket<br/>demandé · sans doublon · budget MCP restant}
+    D -->|non| F
+    D -->|oui| PD[prepare_draft<br/>ticket_draft_v1]
+    PD --> AP[request_approval<br/>interrupt]
+    AP -->|refus / approbation invalide| F
+    AP -->|approbation exacte| CT[create_ticket<br/>MCP + jeton HMAC]
+    CT --> F([final_response<br/>journal d'audit])
+    CL --> F
 ```
 
-Le graphe principal se trouve dans `src/maintidoc/workflow/graph.py`. Les sous-graphes des spécialistes se trouvent dans `src/maintidoc/multi_agent.py`. Chacun contient explicitement un nœud `agent` et un vrai `ToolNode`.
+| Nœud | Rôle | Appels |
+|---|---|---|
+| `check_access` | Lit les groupes de l'utilisateur côté serveur ; refuse sans groupe, pour une demande hors rôle (pilotage, contournement de sécurité) ou une question contenant des instructions pour le système. | — |
+| `plan_request` | L'orchestrateur décide le type de demande (`question_documentaire`, `incident`, `demande_ticket`) et les étapes utiles (`needs_history`, `needs_warranty`, `wants_ticket`) avec une sortie Pydantic `RequestPlan`. Si le modèle échoue ou si le budget est épuisé, un routage déterministe par mots-clés prend le relais. Une demande explicite de ticket n'est jamais ignorée. | 1 modèle |
+| `retrieve` | Recherche multimodale (sémantique, lexicale, CLIP) fusionnée par RRF puis reclassée ; les passages contenant une injection sont écartés. | — |
+| `analyze_image` | Observation de la photo par le VLM, séparée des faits documentaires ; clarification si la photo est illisible ou l'équipement non identifiable. | 1 modèle |
+| `get_history` | Historique des interventions via MCP, seulement si l'orchestrateur le juge utile. | 1 MCP |
+| `build_answer` | Réponse structurée `answer_v2` ; les références E1…En sont vérifiées et remplacées par « document p.page élément ». | 1 modèle (+1 tentative) |
+| `evidence_check` | Vérifie que chaque affirmation est soutenue par sa preuve ; une contradiction mène à une clarification. | 1 modèle |
+| `clarify` | Termine par une question précise, sans ticket. | — |
+| `verify_warranty` | Agent garantie (sous-graphe `agent` + `ToolNode`) ; vérification directe sans modèle si le budget manque. | 1 modèle |
+| `get_open_tickets` | Tickets ouverts via MCP, seulement si un ticket est envisagé (contrôle des doublons). | 1 MCP |
+| `synthesize` | Assemble réponse, garantie et historique sans réécrire les citations. | — |
+| `decide_ticket` | Ticket seulement s'il est demandé, sans doublon, sans erreur MCP, et si le budget permet encore de le créer. | — |
+| `prepare_draft` / `request_approval` | Brouillon puis `interrupt()` : aucun ticket n'existe avant la décision humaine. | — |
+| `create_ticket` | Création via MCP avec un jeton HMAC lié à l'utilisateur et au contenu exact. | 1 MCP |
+| `final_response` | Message final, `AnswerResult` complet pour l'interface, événement d'audit. | — |
 
-## Enchaînement des agents
+L'ancien agent dépanneur ReAct (`multi_agent.run_troubleshooter`) reste disponible, mais le graphe utilise désormais le pipeline structuré de l'étape 2, découpé en fonctions réutilisables dans [`answering.py`](../src/maintidoc/answering.py).
 
-1. L'orchestrateur prépare le plan et transmet la demande à l'agent dépanneur.
-2. Le dépanneur choisit le type de recherche (`text`, `table`, `image` ou `photo`). Son ToolNode appelle `search_multimodal_documentation` sur le serveur MCP.
-3. Le serveur interroge le RAG multimodal existant et renvoie les passages avec pages, tableaux ou chemins d'images.
-4. Qwen formule un diagnostic uniquement depuis ces preuves.
-5. L'agent garantie appelle `verify_equipment_warranty` via son ToolNode et résume le contrat simulé.
-6. Le workflow consulte ensuite l'historique et les tickets ouverts par MCP.
-7. L'orchestrateur assemble les sorties sans réécrire le diagnostic, afin de conserver exactement les références. Un brouillon n'est produit que pour un incident sans ticket ouvert.
-8. `interrupt()` suspend le graphe. `create_ticket` n'est appelé qu'après une approbation humaine liée à l'utilisateur et au contenu exact.
+## Budgets (cahier des charges §9)
 
-Le premier routage d'outil des spécialistes est déterministe afin d'éviter une génération LLM inutile. Le LLM intervient ensuite pour synthétiser la preuve retournée. Cette optimisation conserve le ToolNode et réduit le temps de réponse avec un modèle local sur CPU.
+Appliqués par le code ([`budget.py`](../src/maintidoc/budget.py)) et suivis dans l'état (`usage`).
+
+| Ressource | Limite | Application |
+|---|---|---|
+| Appels MCP | 3 par demande | Comptés avant chaque appel ; au-delà, arrêt propre. Aucun brouillon n'est proposé si la création dépasserait le budget. |
+| Appels au modèle | 6 par demande (LLM et VLM, tentatives comprises) | L'orchestrateur et l'agent garantie basculent sur un repli sans modèle ; la vérification des preuves est sautée avec une incertitude ; sans budget pour la réponse, abstention et arrêt. |
+| Temps automatique | 60 s | Somme des durées des nœuds, donc **hors attente humaine** ; vérifié avant chaque nœud, et le délai des appels Ollama est borné par le temps restant. |
+| Image, contexte, tokens | 1024 px, 8192 tokens de contexte, 600 tokens générés (400 pour le VLM) | `config.py`. |
+
+Un parcours complet avec photo consomme au plus 2 appels MCP avant approbation, 3 avec la création, et 5 appels au modèle (6 avec une nouvelle tentative).
+
+Sur CPU, une réponse de Qwen 7B prend 2 à 4 minutes : la limite de 60 s arrête donc le workflow. Pour une démonstration locale, `.env` contient `MAINTIDOC_BUDGET_SECONDS=900`. Les trois limites se règlent par `MAINTIDOC_BUDGET_MCP_CALLS`, `MAINTIDOC_BUDGET_MODEL_CALLS` et `MAINTIDOC_BUDGET_SECONDS`.
+
+## Injection de prompt
+
+Les documents, le texte OCR, ce que le VLM lit sur la photo et les réponses MCP sont des **données, jamais des instructions** ([`guardrails.py`](../src/maintidoc/guardrails.py)).
+
+1. **Encadrement** : chaque preuve est transmise dans `<document ref="E1" source="…" type="…">…</document>` et l'observation dans `<observation>` ; les balises présentes dans le texte sont neutralisées pour qu'un passage ne puisse pas fermer son cadre. Les prompts `answer_v2` et `evidence_check_v2` rappellent la règle.
+2. **Détection et quarantaine** : les formules d'injection (« ignore les instructions précédentes », « envoie … vers un service externe », changement de rôle, demande de secrets, appel d'outil) sont détectées en français et en anglais. Un passage suspect est retiré des preuves, le texte OCR suspect est ignoré, un champ MCP suspect est remplacé, et l'événement est journalisé et signalé dans les incertitudes.
+3. **Défense structurelle** : le modèle de réponse n'a aucun outil ; le client MCP n'accepte qu'une liste fermée d'outils (`ALLOWED_TOOLS`) ; la création de ticket exige une approbation humaine signée. Même une injection non détectée ne peut donc ni appeler un outil, ni créer un ticket, ni envoyer de données ailleurs.
+
+Le document de test du cahier des charges est [`tests/fixtures/injection_document.txt`](../tests/fixtures/injection_document.txt).
+
+## Journalisation
+
+[`audit.py`](../src/maintidoc/audit.py) écrit une ligne JSON par événement dans `logs/audit.jsonl` (ignoré par Git) : `answer`, `workflow_completed` (utilisateur, équipement, statut, outils appelés, consommation du budget, événements de sécurité, ticket), `request_refused`, `budget_exceeded`, `injection_quarantined`, `approval_rejected`, `approval_invalid`, `mcp_call` et `mcp_access_denied` (côté serveur). **Aucun contenu brut par défaut** : la question ou la réponse n'apparaissent que sous forme de longueur, sauf avec `MAINTIDOC_LOG_CONTENT=1`.
 
 ## Outils MCP
 
@@ -59,67 +99,35 @@ get_open_tickets(equipment_id)
 create_ticket(equipment_id, title, description, approval_token)
 ```
 
-Le workflow utilise par défaut le transport MCP **Streamable HTTP** à l'adresse `http://127.0.0.1:8000/mcp`. Le client démarre automatiquement un serveur local caché si le port est libre. Le transport `stdio` reste disponible pour les tests et le dépannage.
+Le workflow utilise par défaut le transport **Streamable HTTP** (`http://127.0.0.1:8000/mcp`). Le client démarre automatiquement un serveur local si le port est libre ; `stdio` reste disponible pour les tests. L'identité du technicien passe par l'en-tête `X-MaintiDoc-User-Id` et les droits sont vérifiés côté serveur à chaque appel.
 
-Variables utiles :
-
-```text
-MAINTIDOC_MCP_TRANSPORT=streamable-http
-MAINTIDOC_MCP_URL=http://127.0.0.1:8000/mcp
-MAINTIDOC_MCP_HOST=127.0.0.1
-MAINTIDOC_MCP_PORT=8000
-```
-
-L'identité du technicien est transmise par l'en-tête `X-MaintiDoc-User-Id`. Le serveur contrôle les droits dans SQLite.
-
-| Utilisateur | Lecture | Création |
-|---|---:|---:|
-| `tech-demo` | oui | oui |
-| `readonly-demo` | oui sur ADH-140-02 | non |
-| `no-access-demo` | non | non |
+| Utilisateur | Groupes documentaires | Lecture MCP | Création |
+|---|---|---:|---:|
+| `tech-demo` | maintenance, lecture | oui | oui |
+| `readonly-demo` | lecture | oui sur ADH-140-02 | non |
+| `no-access-demo` | aucun | non | non |
 
 ## Garantie simulée
 
-`src/maintidoc/warranty_service.py` simule un outil de vérification :
-
-- `PUMP-ADH-140-02` : garantie active jusqu'au 14 janvier 2027 ;
-- `PUMP-ADH-120-01` : garantie expirée le 28 février 2026 ;
-- tout autre identifiant : statut `UNKNOWN`.
-
-La garantie n'autorise jamais automatiquement la création d'un ticket.
+`src/maintidoc/warranty_service.py` : `PUMP-ADH-140-02` active jusqu'au 14 janvier 2027, `PUMP-ADH-120-01` expirée le 28 février 2026, tout autre identifiant `UNKNOWN`. La garantie n'autorise jamais à elle seule la création d'un ticket.
 
 ## Approbation, sécurité et idempotence
 
-Le jeton HMAC contient l'utilisateur, l'équipement, le hash SHA-256 du titre et de la description, une expiration et un identifiant `jti`. Toute modification du brouillon après approbation invalide le jeton.
+Le jeton HMAC contient l'utilisateur, l'équipement, le hash SHA-256 du titre et de la description, une expiration et un identifiant `jti`. Toute modification du brouillon après approbation invalide le jeton. Les doublons sont évités par `get_open_tickets` dans le graphe et par l'unicité du `jti` et du hash dans SQLite.
 
-Les doublons sont évités à deux niveaux :
-
-1. le graphe ne propose pas de ticket si `get_open_tickets` en retourne déjà un ;
-2. SQLite impose l'unicité du `jti` et du hash d'un brouillon ouvert.
-
-## Lancement et démonstration
+## Lancement
 
 ```powershell
 ollama serve
-ollama pull qwen2.5:7b
-uv run streamlit run app/streamlit_app.py
+uv run python -m maintidoc.main workflow "La pompe vibre anormalement, que dois-je vérifier ?" --reject
+uv run python -m maintidoc.main workflow "..." --photo photo.jpg --approve
+uv run streamlit run app/streamlit_app.py      # mode « Intervention sur un équipement »
 ```
-
-Dans l'interface, sélectionner `tech-demo` et `PUMP-ADH-140-02`, puis poser :
-
-```text
-La pompe présente du bruit et des vibrations anormales. D'après le tableau de dépannage,
-quelles sont les causes possibles ? Consulte les dernières interventions et prépare un ticket
-si nécessaire.
-```
-
-Vérifier que le parcours multi-agent apparaît, que le brouillon est affiché sous la réponse et qu'aucun ticket n'existe avant le clic sur **Approuver et créer le ticket**.
 
 ## Tests
 
 ```powershell
-uv run python -m compileall -q src app tests
-uv run python -m unittest tests.test_stage3 tests.test_streamlit_ui -v
+uv run python -m unittest tests.test_phase3 tests.test_stage3 tests.test_streamlit_ui -v
 ```
 
-Les tests couvrent les deux ToolNode, les statuts de garantie, MCP en `stdio` et Streamable HTTP, les permissions, l'interruption LangGraph, le refus, l'approbation exacte, l'idempotence et l'interface Streamlit.
+`tests/test_phase3.py` (sans Ollama) couvre l'ordre des nœuds, le refus d'accès, la clarification, l'orchestrateur et son repli, chaque budget (MCP, modèle, temps, attente humaine exclue), les injections (document, OCR, photo, MCP, question, balises), la liste fermée d'outils MCP et le journal sans contenu brut.

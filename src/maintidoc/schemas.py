@@ -1,6 +1,6 @@
 """Schémas Pydantic des sorties structurées de MaintiDoc.
 
-- `LLMAnswer`, `VisualObservation`, `EvidenceCheck` : formats imposés aux modèles
+- `LLMAnswer`, `VisualObservation`, `EvidenceCheck`, `RequestPlan` : formats imposés aux modèles
   (JSON schema transmis à Ollama), puis validés.
 - `Answer` : réponse finale exposée (format du cahier des charges, §7).
 - `AnswerResult` : réponse + preuves + traçabilité (versions modèle/prompts/reranker/index).
@@ -47,6 +47,16 @@ class EvidenceCheck(BaseModel):
 
     unsupported_claims: list[str] = Field(default_factory=list)
     contradictions: list[str] = Field(default_factory=list)
+
+
+class RequestPlan(BaseModel):
+    """Décision de l'orchestrateur (prompt orchestrator_plan_v1)."""
+
+    intent: Literal["question_documentaire", "incident", "demande_ticket"]
+    needs_history: bool = False
+    needs_warranty: bool = False
+    wants_ticket: bool = False
+    reason: str = ""
 
 
 # ---------- Sortie finale ----------

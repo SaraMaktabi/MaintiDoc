@@ -1,0 +1,24 @@
+# Thème MaintiDoc — palette crème / bleu-gris / brun
+#   crème      #FDF0DF  fond principal
+#   bleu-gris  #96C1C6  accent, surfaces secondaires
+#   brun       #6B4B46  couleur d'action (boutons, liens)
+#   brun foncé #4A3532  texte, barre latérale, bandeau
+[theme]
+base = "light"
+primaryColor = "#6B4B46"
+backgroundColor = "#FDF0DF"
+secondaryBackgroundColor = "#F6E3CC"
+textColor = "#4A3532"
+linkColor = "#6B4B46"
+borderColor = "#E6CFB6"
+baseRadius = "medium"
+
+[theme.sidebar]
+backgroundColor = "#4A3532"
+secondaryBackgroundColor = "#6B4B46"
+textColor = "#FDF0DF"
+primaryColor = "#96C1C6"
+borderColor = "#6B4B46"
+
+[client]
+toolbarMode = "minimal"

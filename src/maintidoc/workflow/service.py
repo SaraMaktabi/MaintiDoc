@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import lru_cache
 from typing import Any
 from uuid import uuid4
@@ -44,18 +45,36 @@ class MaintenanceWorkflow:
         equipment_id: str,
         question: str,
         photo_path: str | None = None,
+        ocr_text: str = "",
         thread_id: str | None = None,
+        on_step: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        """Lance le graphe. ``on_step(nom_du_noeud)`` est appelé après chaque étape terminée
+        (affichage de la progression dans l'interface)."""
         thread_id = thread_id or str(uuid4())
-        result = self.graph.invoke(
-            {
-                "user_id": user_id,
-                "equipment_id": equipment_id,
-                "question": question,
-                "photo_path": photo_path,
-            },
-            self._config(thread_id),
-        )
+        inputs = {
+            "user_id": user_id,
+            "equipment_id": equipment_id,
+            "question": question,
+            "photo_path": photo_path,
+            "ocr_text": ocr_text,
+        }
+        if on_step is None:
+            return self._format(self.graph.invoke(inputs, self._config(thread_id)), thread_id)
+        return self._stream(inputs, thread_id, on_step)
+
+    def _stream(self, inputs: Any, thread_id: str, on_step: Callable[[str], None]) -> dict[str, Any]:
+        config = self._config(thread_id)
+        interrupts: tuple = ()
+        for chunk in self.graph.stream(inputs, config, stream_mode="updates"):
+            for node, update in chunk.items():
+                if node == "__interrupt__":
+                    interrupts = update
+                else:
+                    on_step(node)
+        result = dict(self.graph.get_state(config).values)
+        if interrupts:
+            result["__interrupt__"] = interrupts
         return self._format(result, thread_id)
 
     def resume(

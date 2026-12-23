@@ -22,6 +22,16 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 
+# Liste fermée des outils que le client accepte d'appeler (cahier des charges §9 :
+# « les outils accessibles sont restreints »). Tout autre nom est refusé localement.
+ALLOWED_TOOLS = frozenset({
+    "get_equipment_history",
+    "get_open_tickets",
+    "create_ticket",
+    "search_multimodal_documentation",
+})
+
+
 class MaintenanceMCPError(RuntimeError):
     pass
 
@@ -175,6 +185,8 @@ class MaintenanceMCPClient:
         return decoded
 
     def _call(self, tool_name: str, arguments: dict[str, Any]) -> Any:
+        if tool_name not in ALLOWED_TOOLS:
+            raise MaintenanceMCPError(f"Outil MCP non autorisé : {tool_name}")
         try:
             asyncio.get_running_loop()
         except RuntimeError:
