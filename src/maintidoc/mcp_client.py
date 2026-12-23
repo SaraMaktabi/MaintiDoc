@@ -102,13 +102,17 @@ class MaintenanceMCPClient:
         *,
         transport: str = "stdio",
         server_url: str | None = None,
-        auto_start_http: bool = True,
+        auto_start_http: bool | None = None,
     ):
         self.user_id = user_id
         self.transport = transport
         self.server_url = server_url or os.getenv(
             "MAINTIDOC_MCP_URL", "http://127.0.0.1:8000/mcp"
         )
+        # En déploiement (Docker), le serveur MCP est un service séparé : ne jamais le
+        # lancer localement (MAINTIDOC_MCP_AUTOSTART=0).
+        if auto_start_http is None:
+            auto_start_http = os.getenv("MAINTIDOC_MCP_AUTOSTART", "1") == "1"
         self.auto_start_http = auto_start_http
 
     def _server_parameters(self) -> StdioServerParameters:
@@ -154,9 +158,12 @@ class MaintenanceMCPClient:
             if self.auto_start_http:
                 ensure_http_server(self.server_url)
             timeout = httpx.Timeout(30, read=300)
-            async with httpx.AsyncClient(
-                headers={"X-MaintiDoc-User-Id": self.user_id}, timeout=timeout
-            ) as http_client:
+            headers = {"X-MaintiDoc-User-Id": self.user_id}
+            service_key = os.getenv("MAINTIDOC_MCP_SERVICE_KEY")
+            if service_key:
+                # Prouve au serveur MCP que l'appel vient de l'API, seule à connaître la clé.
+                headers["X-MaintiDoc-Service-Key"] = service_key
+            async with httpx.AsyncClient(headers=headers, timeout=timeout) as http_client:
                 async with streamable_http_client(
                     self.server_url, http_client=http_client
                 ) as streams:

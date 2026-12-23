@@ -131,7 +131,7 @@ class GraphStructureTests(AuditFileMixin, unittest.TestCase):
         )
         self.assertEqual(len(FakeMCPClient.created), 1)
         self.assertEqual(done["state"]["usage"][B.MCP], 3)
-        self.assertEqual(done["state"]["answer_result"]["run"]["prompts"]["answer"], "answer_v2")
+        self.assertEqual(done["state"]["answer_result"]["run"]["prompts"]["answer"], "answer_v3")
 
     def test_streamed_start_reports_steps_and_matches_invoke(self):
         """L'interface suit la progression nœud par nœud sans changer le résultat."""
@@ -466,6 +466,37 @@ class AuditTests(AuditFileMixin, unittest.TestCase):
         workflow, _, _ = make_workflow()
         start(workflow, user_id="no-access-demo")
         self.assertEqual(self.events("request_refused")[0]["user_id"], "no-access-demo")
+
+
+# ---------------------------------------------------------------- qualité de la réponse et du ticket
+
+class AnswerQualityTests(AuditFileMixin, unittest.TestCase):
+    def test_history_reaches_the_answer_prompt_as_data(self):
+        workflow, llm, _ = make_workflow()
+        start(workflow)
+        prompt = llm.prompts["LLMAnswer"]
+        self.assertIn("<historique>", prompt)
+        self.assertIn("Vibrations légères observées.", prompt)
+        self.assertIn("Sécurité d'abord", prompt)
+
+    def test_ticket_description_has_no_duplicates_nor_raw_citations(self):
+        workflow, _, _ = make_workflow()
+        description = start(workflow)["approval_request"]["draft"]["description"]
+        self.assertEqual(description.count("Diagnostic documentaire"), 1)
+        self.assertEqual(description.count("Statut de garantie"), 1)
+        self.assertEqual(description.count("Vibrations légères observées."), 1)
+        self.assertNotIn("###", description)
+        self.assertNotIn("[manuel_pompe_adh", description)
+        self.assertIn("Vérifier les roulements et la fixation.", description)
+        self.assertIn("Sources: manuel_pompe_adh : p. 25 (passage)", description)
+
+    def test_warranty_text_elision_is_fixed(self):
+        def warranty(equipment_id):
+            return {**fake_warranty(equipment_id), "answer": f"Le équipement {equipment_id} est couvert."}
+
+        workflow, _, _ = make_workflow(warranty=warranty)
+        state = start(workflow)["state"]
+        self.assertTrue(state["warranty_result"].startswith(f"L'équipement {EQUIPMENT}"))
 
 
 if __name__ == "__main__":

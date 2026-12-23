@@ -147,7 +147,7 @@ Chaque tâche indique les fichiers concernés et un critère « Terminé quand �
 > - 3.3 : `budget.py` ; temps = somme des durées des nœuds (attente humaine exclue). Sur CPU, `.env` fixe `MAINTIDOC_BUDGET_SECONDS=900` pour la démo ; la cible de 60 s demande un GPU.
 > - 3.4 : `guardrails.py` (balises `<document>`, quarantaine, OCR, photo, MCP, question), prompts `answer_v2` / `evidence_check_v2`, liste fermée d'outils MCP, document piégé `tests/fixtures/injection_document.txt`.
 > - 3.5 : `audit.py` → `logs/audit.jsonl`, métadonnées seulement (contenu brut si `MAINTIDOC_LOG_CONTENT=1`) ; refus MCP journalisés côté serveur.
-> - Non fait : quotas par utilisateur et plafond GPU (mentionnés au §9 du cahier des charges, utiles surtout avec l'API de la phase 4).
+> - Quotas par utilisateur et plafond GPU : faits dans l'API (phase 4).
 
 - [x] **3.1 Intégrer le nouveau pipeline dans LangGraph**
   - Ajouter les nœuds `check_access`, `analyze_image` (VLM), `evidence_check` et `clarify` dans `workflow/graph.py`.
@@ -174,22 +174,28 @@ Chaque tâche indique les fichiers concernés et un critère « Terminé quand �
 
 ## Phase 4 — API, bot, déploiement (étape 4)
 
-- [ ] **4.1 API FastAPI**
+> ✅ **Terminée le 23/12/2026.** Nouveaux tests : `test_api` 24, `test_telegram_bot` 8, `test_streamlit_ui` 8 (réécrit) ; régression complète hors ligne, sans modèle : voir README. Conception : `docs/STAGE4_DEPLOIEMENT.md`.
+> - 4.1 : `api.py` (JWT HS256, mots de passe PBKDF2, blocage après 5 échecs), identité lue dans le jeton seulement, propriété des fils (404 pour les autres), approbation liée à l'empreinte, quota 30/h par utilisateur, plafond de demandes simultanées, limites de taille, progression NDJSON, checkpoints `SqliteSaver` (un brouillon survit à un redémarrage). Streamlit : page de connexion, appels à l'API uniquement (`api_client.py`).
+> - 4.2 : `telegram_bot.py` (python-telegram-bot), table `telegram_links`, commandes `link-telegram` / `unlink-telegram`. Non testé avec un vrai bot Telegram (jeton @BotFather requis) : testé avec des messages simulés et la vraie API.
+> - 4.3 : `Dockerfile` (PyTorch CPU, utilisateur non root), `docker-compose.yml` (api, streamlit, mcp-server ; profils `bot` et `eval`/MLflow). Ollama reste en local sur la machine (joint via `host.docker.internal`). Qdrant non retenu (ChromaDB gardé en phase 2) ; Postgres et MinIO non utiles à ce stade. Clé de service API → MCP.
+> - 4.4 : `.github/workflows/ci.yml` (tests hors ligne, `scripts/audit_deps.py` + pip-audit, gitleaks, image Docker). Dépendances vulnérables mises à jour (filelock, oauthlib, opentelemetry, transformers) ; restent sans correctif publié : chromadb, orjson, pillow.
+
+- [x] **4.1 API FastAPI**
   - `src/maintidoc/api.py` : `POST /auth/token`, `POST /ask` (question et photo optionnelle), `GET /history/{eq}`, `GET /tickets/{eq}`, `POST /tickets/draft`, `POST /tickets/{thread_id}/approve`, `POST /tickets/{thread_id}/cancel`.
   - Authentification par jeton (JWT ou clé par utilisateur). Le `user_id` vient du jeton, **jamais** d'un champ envoyé par le client.
   - Remplacer la liste déroulante d'utilisateurs de Streamlit par une connexion, avec Streamlit appelant l'API.
   - Checkpointer LangGraph persistant (SQLite) au lieu d'`InMemorySaver`.
 
-- [ ] **4.2 Bot Telegram**
+- [x] **4.2 Bot Telegram**
   - Avec `python-telegram-bot` ou `aiogram`, relié à FastAPI.
   - Commandes : `/start`, `/ask`, `/analyze` (photo), `/history`, `/tickets`, `/create_ticket`, `/approve`, `/cancel`.
   - Table d'association `telegram_user_id → user_id` applicatif ; refuser les comptes inconnus.
 
-- [ ] **4.3 Docker Compose**
+- [x] **4.3 Docker Compose**
   - Services : `api`, `streamlit`, `mcp-server`, `ollama`, `qdrant` (si 1.5 est retenu), `bot`, `mlflow`, optionnellement `postgres` et `minio`.
   - Rédiger un guide d'installation dans le README (de zéro à la démo).
 
-- [ ] **4.4 Tests automatisés et CI**
+- [x] **4.4 Tests automatisés et CI**
   - Tests unitaires, d'intégration, d'accès, d'approbation et d'injection.
   - GitHub Actions : tests, `pip-audit` et recherche de secrets.
 

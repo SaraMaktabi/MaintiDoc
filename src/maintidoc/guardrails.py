@@ -74,7 +74,7 @@ def is_suspicious(text: str | None) -> bool:
     return find_injection(text) is not None
 
 
-_TAG = re.compile(r"</?\s*(?:document|observation|donnees_mcp|ocr)\b[^>]*>", re.IGNORECASE)
+_TAG = re.compile(r"</?\s*(?:document|observation|historique|donnees_mcp|ocr)\b[^>]*>", re.IGNORECASE)
 
 
 def neutralize_tags(text: str) -> str:

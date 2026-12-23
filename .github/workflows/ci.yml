@@ -1,0 +1,91 @@
+# Intégration continue MaintiDoc : tests, audit des dépendances, recherche de secrets,
+# construction de l'image Docker.
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (unitaires, intégration, accès, approbation, injection)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Aucun modèle ni Ollama en CI : les tests utilisent des doubles. Le mode hors
+      # ligne garantit qu'aucun test ne télécharge un modèle par inadvertance.
+      HF_HUB_OFFLINE: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.7"
+          enable-cache: true
+      - name: Dépendances
+        run: uv sync --frozen
+      - name: Secrets de test éphémères
+        run: |
+          for name in MAINTIDOC_APPROVAL_SECRET MAINTIDOC_API_SECRET MAINTIDOC_BOT_KEY; do
+            echo "$name=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')" >> "$GITHUB_ENV"
+          done
+      - name: Tests
+        run: >
+          uv run python -m unittest -v
+          tests.test_phase1 tests.test_phase2 tests.test_phase3 tests.test_stage3
+          tests.test_api tests.test_telegram_bot tests.test_streamlit_ui
+
+  dependency-audit:
+    name: Audit des dépendances (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.10.7"
+      - name: pip-audit sur uv.lock
+        run: uv run --no-project python scripts/audit_deps.py
+
+  secret-scan:
+    name: Recherche de secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # tout l'historique, pas seulement le dernier commit
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker:
+    name: Image Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configuration Compose
+        env:
+          MAINTIDOC_APPROVAL_SECRET: ci-placeholder-not-a-secret-0000000000
+          MAINTIDOC_MCP_SERVICE_KEY: ci-placeholder-not-a-secret-0000000000
+          MAINTIDOC_API_SECRET: ci-placeholder-not-a-secret-0000000000
+        run: docker compose config --quiet
+      - uses: docker/setup-buildx-action@v3
+      - name: Construction
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: maintidoc:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

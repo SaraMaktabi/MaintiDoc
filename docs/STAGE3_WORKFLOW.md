@@ -20,7 +20,7 @@ flowchart TD
     V -->|photo inexploitable| CL[clarify]
     V -->|historique utile| H
     V --> BA
-    H --> BA[build_answer<br/>answer_v2 · citations vérifiées]
+    H --> BA[build_answer<br/>answer_v3 · citations vérifiées]
     BA --> EC[evidence_check<br/>evidence_check_v2]
     EC -->|clarification nécessaire| CL
     EC -->|garantie utile| W[verify_warranty<br/>agent garantie + ToolNode]
@@ -31,7 +31,7 @@ flowchart TD
     T --> SY[synthesize]
     SY --> D{decide_ticket<br/>demandé · sans doublon · budget MCP restant}
     D -->|non| F
-    D -->|oui| PD[prepare_draft<br/>ticket_draft_v1]
+    D -->|oui| PD[prepare_draft<br/>ticket_draft_v2]
     PD --> AP[request_approval<br/>interrupt]
     AP -->|refus / approbation invalide| F
     AP -->|approbation exacte| CT[create_ticket<br/>MCP + jeton HMAC]
@@ -46,7 +46,7 @@ flowchart TD
 | `retrieve` | Recherche multimodale (sémantique, lexicale, CLIP) fusionnée par RRF puis reclassée ; les passages contenant une injection sont écartés. | — |
 | `analyze_image` | Observation de la photo par le VLM, séparée des faits documentaires ; clarification si la photo est illisible ou l'équipement non identifiable. | 1 modèle |
 | `get_history` | Historique des interventions via MCP, seulement si l'orchestrateur le juge utile. | 1 MCP |
-| `build_answer` | Réponse structurée `answer_v2` ; les références E1…En sont vérifiées et remplacées par « document p.page élément ». | 1 modèle (+1 tentative) |
+| `build_answer` | Réponse structurée `answer_v3` ; les références E1…En sont vérifiées et remplacées par « document p.page élément ». | 1 modèle (+1 tentative) |
 | `evidence_check` | Vérifie que chaque affirmation est soutenue par sa preuve ; une contradiction mène à une clarification. | 1 modèle |
 | `clarify` | Termine par une question précise, sans ticket. | — |
 | `verify_warranty` | Agent garantie (sous-graphe `agent` + `ToolNode`) ; vérification directe sans modèle si le budget manque. | 1 modèle |
@@ -78,7 +78,7 @@ Sur CPU, une réponse de Qwen 7B prend 2 à 4 minutes : la limite de 60 s arrêt
 
 Les documents, le texte OCR, ce que le VLM lit sur la photo et les réponses MCP sont des **données, jamais des instructions** ([`guardrails.py`](../src/maintidoc/guardrails.py)).
 
-1. **Encadrement** : chaque preuve est transmise dans `<document ref="E1" source="…" type="…">…</document>` et l'observation dans `<observation>` ; les balises présentes dans le texte sont neutralisées pour qu'un passage ne puisse pas fermer son cadre. Les prompts `answer_v2` et `evidence_check_v2` rappellent la règle.
+1. **Encadrement** : chaque preuve est transmise dans `<document ref="E1" title="…" page="…" type="…">…</document>`, l'observation dans `<observation>` et l'historique de l'équipement dans `<historique>` ; les balises présentes dans le texte sont neutralisées pour qu'un passage ne puisse pas fermer son cadre. Les prompts `answer_v3` et `evidence_check_v2` rappellent la règle.
 2. **Détection et quarantaine** : les formules d'injection (« ignore les instructions précédentes », « envoie … vers un service externe », changement de rôle, demande de secrets, appel d'outil) sont détectées en français et en anglais. Un passage suspect est retiré des preuves, le texte OCR suspect est ignoré, un champ MCP suspect est remplacé, et l'événement est journalisé et signalé dans les incertitudes.
 3. **Défense structurelle** : le modèle de réponse n'a aucun outil ; le client MCP n'accepte qu'une liste fermée d'outils (`ALLOWED_TOOLS`) ; la création de ticket exige une approbation humaine signée. Même une injection non détectée ne peut donc ni appeler un outil, ni créer un ticket, ni envoyer de données ailleurs.
 

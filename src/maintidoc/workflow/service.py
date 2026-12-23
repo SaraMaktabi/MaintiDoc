@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -97,6 +98,24 @@ class MaintenanceWorkflow:
         )
         return self._format(result, thread_id)
 
+    def owner(self, thread_id: str) -> str | None:
+        """Utilisateur qui a lancé le fil ; None si le fil n'existe pas."""
+        return self.get_state(thread_id).get("user_id")
+
+    def pending_request(self, thread_id: str) -> dict[str, Any] | None:
+        """Demande d'approbation en attente sur ce fil, s'il y en a une."""
+        snapshot = self.graph.get_state(self._config(thread_id))
+        for task in snapshot.tasks or ():
+            for item in getattr(task, "interrupts", ()) or ():
+                return item.value
+        return None
+
+    def close(self) -> None:
+        """Ferme la base des checkpoints (SQLite) si le graphe en utilise une."""
+        conn = getattr(getattr(self.graph, "checkpointer", None), "conn", None)
+        if conn is not None:
+            conn.close()
+
     def get_state(self, thread_id: str) -> dict[str, Any]:
         snapshot = self.graph.get_state(self._config(thread_id))
         return dict(snapshot.values)
@@ -105,7 +124,20 @@ class MaintenanceWorkflow:
 LiteralApproval = str
 
 
+def persistent_checkpointer(path=None):
+    """Checkpoints SQLite : un brouillon en attente d'approbation survit à un redémarrage."""
+    import sqlite3
+
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    from maintidoc.config import WORKFLOW_CHECKPOINT_DB
+
+    db = Path(path or WORKFLOW_CHECKPOINT_DB)
+    db.parent.mkdir(parents=True, exist_ok=True)
+    return SqliteSaver(sqlite3.connect(str(db), check_same_thread=False))
+
+
 @lru_cache(maxsize=1)
 def get_workflow() -> MaintenanceWorkflow:
-    """Singleton de processus pour conserver les checkpoints Streamlit."""
-    return MaintenanceWorkflow()
+    """Singleton de processus, adossé aux checkpoints persistants."""
+    return MaintenanceWorkflow(build_workflow_graph(checkpointer=persistent_checkpointer()))

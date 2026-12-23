@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -18,6 +22,27 @@ class AuthorizationError(PermissionError):
 
 class EquipmentNotFoundError(LookupError):
     pass
+
+
+PASSWORD_ITERATIONS = 200_000
+
+
+def hash_password(password: str, *, salt: str | None = None, iterations: int = PASSWORD_ITERATIONS) -> str:
+    """Empreinte PBKDF2-SHA256 salée ; le mot de passe n'est jamais stocké en clair."""
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode(), iterations).hex()
+    return f"pbkdf2_sha256${iterations}${salt}${digest}"
+
+
+def check_password(password: str, stored: str) -> bool:
+    try:
+        algorithm, iterations, salt, _ = stored.split("$")
+    except ValueError:
+        return False
+    if algorithm != "pbkdf2_sha256":
+        return False
+    candidate = hash_password(password, salt=salt, iterations=int(iterations))
+    return hmac.compare_digest(candidate, stored)
 
 
 class MaintenanceStore:
@@ -91,6 +116,16 @@ class MaintenanceStore:
                     FOREIGN KEY (equipment_id) REFERENCES equipment(equipment_id),
                     FOREIGN KEY (created_by) REFERENCES users(user_id)
                 );
+                CREATE TABLE IF NOT EXISTS credentials (
+                    user_id TEXT PRIMARY KEY,
+                    password_hash TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(user_id)
+                );
+                CREATE TABLE IF NOT EXISTS telegram_links (
+                    telegram_user_id INTEGER PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(user_id)
+                );
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_open_ticket_exact_draft
                 ON tickets(equipment_id, draft_hash)
                 WHERE status IN ('OPEN', 'IN_PROGRESS');
@@ -134,6 +169,15 @@ class MaintenanceStore:
                 ("readonly-demo", "lecture"),
             ],
         )
+        # Mots de passe de démonstration : uniquement si MAINTIDOC_DEMO_PASSWORD est défini,
+        # et sans écraser un mot de passe déjà choisi. Sinon : `maintidoc set-password`.
+        demo_password = os.getenv("MAINTIDOC_DEMO_PASSWORD")
+        if demo_password:
+            for user_id in ("tech-demo", "readonly-demo", "no-access-demo"):
+                conn.execute(
+                    "INSERT OR IGNORE INTO credentials(user_id, password_hash) VALUES (?, ?)",
+                    (user_id, hash_password(demo_password)),
+                )
         count = conn.execute("SELECT COUNT(*) FROM history").fetchone()[0]
         if count == 0:
             conn.executemany(
@@ -194,6 +238,81 @@ class MaintenanceStore:
                 (user_id,),
             ).fetchall()
             return [row["group_name"] for row in rows]
+
+    # ---------- comptes et identités ----------
+
+    def set_password(self, user_id: str, password: str) -> None:
+        if len(password) < 8:
+            raise ValueError("Le mot de passe doit contenir au moins 8 caractères.")
+        with self.connection() as conn:
+            if not conn.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)).fetchone():
+                raise LookupError(f"Utilisateur inconnu : {user_id}")
+            conn.execute(
+                """INSERT INTO credentials(user_id, password_hash) VALUES (?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET password_hash = excluded.password_hash""",
+                (user_id, hash_password(password)),
+            )
+
+    def authenticate(self, user_id: str, password: str) -> bool:
+        """Vrai seulement pour un compte actif dont le mot de passe correspond."""
+        with self.connection() as conn:
+            row = conn.execute(
+                """SELECT c.password_hash FROM credentials c
+                   JOIN users u ON u.user_id = c.user_id
+                   WHERE c.user_id = ? AND u.active = 1""",
+                (user_id,),
+            ).fetchone()
+        if not row:
+            # Calcul factice : même durée de réponse qu'un compte existant.
+            check_password(password, hash_password("x"))
+            return False
+        return check_password(password, row["password_hash"])
+
+    def is_active(self, user_id: str) -> bool:
+        with self.connection() as conn:
+            row = conn.execute("SELECT active FROM users WHERE user_id = ?", (user_id,)).fetchone()
+            return bool(row and row["active"])
+
+    def get_user_equipment(self, user_id: str) -> list[dict]:
+        """Équipements que l'utilisateur peut consulter, avec son droit de création."""
+        with self.connection() as conn:
+            rows = conn.execute(
+                """SELECT e.equipment_id, e.name, e.location, p.can_create
+                   FROM permissions p
+                   JOIN equipment e ON e.equipment_id = p.equipment_id
+                   JOIN users u ON u.user_id = p.user_id
+                   WHERE p.user_id = ? AND p.can_read = 1 AND u.active = 1
+                   ORDER BY e.equipment_id""",
+                (user_id,),
+            ).fetchall()
+            return [{**dict(row), "can_create": bool(row["can_create"])} for row in rows]
+
+    def link_telegram(self, telegram_user_id: int, user_id: str) -> None:
+        with self.connection() as conn:
+            if not conn.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)).fetchone():
+                raise LookupError(f"Utilisateur inconnu : {user_id}")
+            conn.execute(
+                """INSERT INTO telegram_links(telegram_user_id, user_id) VALUES (?, ?)
+                   ON CONFLICT(telegram_user_id) DO UPDATE SET user_id = excluded.user_id""",
+                (int(telegram_user_id), user_id),
+            )
+
+    def unlink_telegram(self, telegram_user_id: int) -> None:
+        with self.connection() as conn:
+            conn.execute("DELETE FROM telegram_links WHERE telegram_user_id = ?", (int(telegram_user_id),))
+
+    def user_for_telegram(self, telegram_user_id: int) -> str | None:
+        """Compte applicatif associé à un compte Telegram ; None si inconnu ou inactif."""
+        with self.connection() as conn:
+            row = conn.execute(
+                """SELECT t.user_id FROM telegram_links t
+                   JOIN users u ON u.user_id = t.user_id
+                   WHERE t.telegram_user_id = ? AND u.active = 1""",
+                (int(telegram_user_id),),
+            ).fetchone()
+            return row["user_id"] if row else None
+
+    # ---------- maintenance ----------
 
     def get_equipment_history(self, user_id: str, equipment_id: str) -> list[dict]:
         with self.connection() as conn:

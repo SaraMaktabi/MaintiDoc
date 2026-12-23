@@ -1,0 +1,37 @@
+id: ticket_draft
+version: 2
+description: >
+  Gabarit déterministe du brouillon de ticket (titre + description). Aucun LLM :
+  le contenu exact est montré au technicien avant approbation.
+  v2 : le diagnostic est la seule réponse sourcée (sans la synthèse qui répétait
+  garantie et historique) ; citations retirées du texte et listées une fois.
+subjects:
+  # mots-clés recherchés dans la demande -> sujet du ticket (premier trouvé)
+  - keywords: [vibr, bruit]
+    subject: Vibrations ou bruit anormal
+  - keywords: [fuite]
+    subject: Contrôle d'une fuite
+  - keywords: [surchauff]
+    subject: Surchauffe de l'équipement
+  - keywords: [démarre, demarre]
+    subject: Défaut de démarrage
+  - keywords: [ne pompe pas]
+    subject: Pompe sans débit
+default_subject: Intervention de maintenance à vérifier
+title: "{subject} — {equipment_id}"
+description: |
+  Signalement du technicien:
+  {question}
+
+  Diagnostic documentaire:
+  {diagnosis}
+
+  Sources: {sources}
+
+  Vérification de garantie:
+  {warranty}
+
+  Dernières interventions:
+  {history}
+
+  Action demandée: inspection par un technicien habilité et mise à jour du ticket.

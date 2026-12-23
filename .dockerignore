@@ -1,0 +1,20 @@
+# Rien de local ni de secret dans l'image : données, index et secrets passent par
+# des volumes et des variables d'environnement.
+.git
+.github
+.venv
+.uv-cache
+**/__pycache__
+**/*.pyc
+.env
+.env.*
+!.env.example
+data
+chroma_db
+logs
+mlruns
+docs
+tests
+scripts
+*.md
+!README.md

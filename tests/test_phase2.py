@@ -38,6 +38,7 @@ GROUPS = ["maintenance"]
 def _meta(element_id: str, page: int, **extra) -> dict:
     return {
         "document_id": "manuel_pompe_adh", "page": page, "element_id": element_id,
+        "document_title": "Pompes centrifuges horizontales ADH — manuel",
         "access_groups": "maintenance", **extra,
     }
 
@@ -97,10 +98,10 @@ class PromptTests(unittest.TestCase):
 
     def test_required_prompts_exist(self):
         expected = {
-            "answer": "answer_v2",              # v2 : preuves encadrées par <document>
+            "answer": "answer_v3",              # v3 : titre, sécurité d'abord, historique
             "visual_analysis": "visual_analysis_v1",
             "evidence_check": "evidence_check_v2",
-            "ticket_draft": "ticket_draft_v1",
+            "ticket_draft": "ticket_draft_v2",
             "orchestrator_plan": "orchestrator_plan_v1",
         }
         for prompt_id, ref in expected.items():
@@ -173,6 +174,49 @@ class FusionAndRerankTests(unittest.TestCase):
 
 
 class AnswerPipelineTests(unittest.TestCase):
+    def _safety_candidates(self):
+        return [
+            Candidate(id="t", metadata=_meta("table_25_0", 25), text="| 4.4 Roulements usés | Ouvrir la pompe |",
+                      content_type="table", retrievers=["semantic"], rerank_score=0.9),
+            Candidate(id="s", metadata=_meta("text_20_0", 20),
+                      text="ATTENTION: vérifier qu'il n'y a pas de bruit anormal. Si c'est le cas, "
+                           "arrêtez immédiatement la pompe. ATTENTION : ne pas installer de filtres.",
+                      content_type="text", retrievers=["lexical"], rerank_score=0.5),
+        ]
+
+    def test_safety_notice_opens_the_answer_with_its_citation(self):
+        llm = FakeLLM(answer=LLMAnswer(status="answered", answer="Roulements usés : ouvrir la pompe [E1].",
+                                       cited_evidence=["E1"]))
+        result = run("La pompe fait un bruit anormal, que faire ?", llm=llm,
+                     retriever=fake_retriever(self._safety_candidates()))
+        self.assertTrue(result.answer.answer.startswith(
+            "**Sécurité d'abord** : Vérifier qu'il n'y a pas de bruit anormal. Si c'est le cas, "
+            "arrêtez immédiatement la pompe. [manuel_pompe_adh p.20 text_20_0]"
+        ))
+        self.assertIn(("manuel_pompe_adh", 20, "text_20_0"),
+                      [(c.document_id, c.page, c.element_id) for c in result.answer.citations])
+
+    def test_model_text_is_cleaned_of_rule_violations(self):
+        llm = FakeLLM(answer=LLMAnswer(
+            status="answered", proposed_action="Préparer un ticket de maintenance.",
+            answer=("Observation visuelle : la pompe vibre. Puissance 3,0 kW [E1].\n"
+                    "Historique : joint remplacé récemment [E2].\n"
+                    "Action conseillée : préparer un ticket."),
+            cited_evidence=["E1"],
+        ))
+        answer = run(llm=llm).answer.answer
+        self.assertNotIn("Observation visuelle", answer)       # aucune photo fournie
+        self.assertIn("Historique: joint remplacé récemment.", answer)
+        self.assertTrue(answer.startswith("La pompe vibre."))
+        self.assertNotIn("Action conseillée", answer)
+        self.assertIn("[manuel_pompe_adh p.9 table_9_0]", answer)
+
+    def test_no_safety_notice_without_matching_symptom(self):
+        llm = FakeLLM(answer=LLMAnswer(status="answered", answer="Ouvrir la pompe [E1].", cited_evidence=["E1"]))
+        result = run("Comment remplacer les roulements ?", llm=llm,
+                     retriever=fake_retriever(self._safety_candidates()))
+        self.assertNotIn("Sécurité d'abord", result.answer.answer)
+
     def test_valid_answer_has_traceable_citations(self):
         llm = FakeLLM()
         result = run(llm=llm)
@@ -182,14 +226,16 @@ class AnswerPipelineTests(unittest.TestCase):
             [("manuel_pompe_adh", 9, "table_9_0")],
         )
         self.assertIn("[manuel_pompe_adh p.9 table_9_0]", result.answer.answer)
-        self.assertEqual(result.run.prompts["answer"], "answer_v2")
+        self.assertEqual(result.run.prompts["answer"], "answer_v3")
         self.assertEqual(result.run.prompts["evidence_check"], "evidence_check_v2")
         self.assertEqual(result.run.reranker, "base:test")
         self.assertEqual(llm.calls, ["LLMAnswer", "EvidenceCheck"])
         self.assertIn(
-            '<document ref="E1" source="manuel_pompe_adh p.9 table_9_0" type="tableau">',
+            '<document ref="E1" title="Pompes centrifuges horizontales ADH — manuel" page="9" type="tableau">',
             llm.users["LLMAnswer"],
         )
+        # Le modèle reçoit le titre, pas l'identifiant à interpréter.
+        self.assertNotIn("manuel_pompe_adh", llm.users["LLMAnswer"])
 
     def test_no_group_abstains_without_any_model_call(self):
         llm, retriever = FakeLLM(), fake_retriever()

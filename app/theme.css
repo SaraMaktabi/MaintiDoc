@@ -1,0 +1,83 @@
+/* Thème MaintiDoc : crème #FDF0DF · bleu-gris #96C1C6 · brun #6B4B46 · brun foncé #4A3532 */
+:root {--cream:#FDF0DF;--cream-deep:#F6E3CC;--paper:#FFF9F1;--teal:#96C1C6;--teal-soft:#DCEBEC;
+       --brown:#6B4B46;--ink:#4A3532;--muted:#8A6F69;--border:#E6CFB6}
+.block-container {max-width:1080px;padding-top:2.6rem;padding-bottom:7rem}
+[data-testid="stHeader"] {background:transparent}
+[data-testid="stMain"] h1, [data-testid="stMain"] h3, [data-testid="stMain"] h4 {color:var(--ink);letter-spacing:-.01em}
+.muted {color:var(--muted);font-size:.88rem}
+
+/* Barre latérale */
+.brand {padding:.2rem 0 1rem;border-bottom:1px solid rgba(253,240,223,.15);margin-bottom:.6rem}
+.brand-name {font-size:1.45rem;font-weight:700;color:var(--cream)}
+.brand-tag {font-size:.82rem;color:var(--teal)}
+.side-title {font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--teal);margin:1.1rem 0 .3rem}
+.side-note {font-size:.82rem;margin:-.4rem 0 .4rem;color:rgba(253,240,223,.8)}
+.side-warn {color:#F2B8A8}
+
+/* Pastilles */
+.chip {display:inline-block;padding:.12rem .6rem;border-radius:999px;font-size:.78rem;font-weight:600;line-height:1.5}
+.chip-ok {background:var(--teal);color:var(--ink)}
+.chip-warn {background:var(--cream-deep);color:var(--brown);border:1px solid var(--border)}
+.chip-bad {background:var(--brown);color:var(--cream)}
+.chip-neutral {background:var(--cream-deep);color:var(--muted)}
+.chip-side {background:rgba(150,193,198,.2);color:var(--cream);font-weight:500}
+
+/* En-tête de page */
+.page-head h1 {font-size:1.75rem;margin:0;padding:0}
+.page-head p {color:var(--muted);margin:.2rem 0 1rem}
+
+/* Fiche équipement */
+.st-key-equipment_card {background:var(--paper);border-left:5px solid var(--teal) !important}
+.field-label {font-size:.7rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:.15rem}
+.field-value {color:var(--ink)}
+.mode-bar {display:flex;gap:.7rem;align-items:center;background:var(--paper);border:1px solid var(--border);
+           border-left:5px solid var(--teal);border-radius:12px;padding:.7rem 1rem;margin-bottom:.5rem}
+.timeline-item {display:flex;gap:.8rem;padding:.55rem 0;border-bottom:1px solid var(--border)}
+.timeline-date {font-size:.78rem;font-weight:600;color:var(--brown);min-width:5.5rem}
+
+/* Accueil */
+.welcome {background:var(--paper);border:1px dashed var(--teal);border-radius:16px;padding:1.3rem 1.5rem;margin:.8rem 0 .6rem}
+.welcome h3 {margin:0 0 .3rem 0}.welcome p {margin:0;color:var(--muted)}
+[class*="st-key-example_"] button {background:var(--paper);border:1px solid var(--border);text-align:left;
+           min-height:4.2rem;font-weight:500 !important;color:var(--ink)}
+[class*="st-key-example_"] button p {white-space:normal;overflow:visible;text-overflow:clip}
+[class*="st-key-example_"] button:hover {border-color:var(--teal);background:var(--teal-soft)}
+
+/* Messages */
+[data-testid="stChatMessage"] {border-radius:16px;padding:.6rem .8rem;margin-bottom:.8rem;background:var(--paper);border:1px solid var(--border)}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {background:var(--cream-deep);border-color:transparent}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarAssistant"]) {border-left:5px solid var(--teal)}
+[data-testid="stChatMessageAvatarAssistant"] {background:var(--teal);color:var(--ink)}
+[data-testid="stChatMessageAvatarUser"] {background:var(--brown);color:var(--cream)}
+.answer {font-size:1rem;line-height:1.6;margin:.5rem 0 .6rem;white-space:pre-wrap}
+.ref {display:inline-block;background:var(--teal-soft);color:var(--brown);border-radius:6px;padding:0 .3rem;
+      margin-left:.15rem;font-size:.7rem;font-weight:700}
+.callout {background:var(--teal-soft);border-radius:10px;padding:.6rem .9rem;margin:.4rem 0;color:var(--ink)}
+.section-label {font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:.9rem 0 .35rem}
+.excerpt {background:var(--cream);border-radius:8px;padding:.6rem .8rem;font-size:.86rem;white-space:pre-wrap;color:var(--ink)}
+.steps {display:flex;flex-wrap:wrap;gap:.35rem;margin:.7rem 0 .3rem}
+.steps span {font-size:.74rem;background:var(--cream);border:1px solid var(--border);color:var(--brown);border-radius:999px;padding:.08rem .55rem}
+.outcome {background:var(--cream);border-radius:10px;padding:.55rem .9rem;margin:.4rem 0;color:var(--ink);font-size:.92rem}
+.outcome-wait {background:var(--teal-soft);border-left:4px solid var(--brown);font-weight:600}
+[data-testid="stMain"] [data-testid="stExpander"] details {background:var(--paper);border-color:var(--border);border-radius:12px}
+
+/* Validation du ticket */
+.st-key-approval_card {background:var(--paper);border:1px solid var(--brown) !important;border-left:6px solid var(--brown) !important}
+.st-key-draft_body {background:var(--cream)}
+.approval-head {display:flex;gap:.7rem;align-items:center;flex-wrap:wrap}
+.approval-badge {background:var(--brown);color:var(--cream);font-weight:700;font-size:.78rem;padding:.2rem .7rem;border-radius:999px}
+
+/* Divers */
+div[data-testid="stMetric"] {background:var(--paper);border:1px solid var(--border);border-top:4px solid var(--teal);padding:.5rem .8rem;border-radius:12px}
+.stButton button {border-radius:10px;font-weight:600}
+[data-testid="stChatInput"] textarea {background:var(--paper)}
+
+/* Connexion */
+.login-head {text-align:center;margin:3.5rem 0 1.2rem}
+.login-head .brand-name {color:var(--ink);font-size:2.1rem}
+.login-head p {color:var(--muted);margin:.2rem 0 0}
+.st-key-login_card {background:var(--paper);border-top:5px solid var(--teal) !important}
+
+.side-user {color:var(--cream);font-size:1rem;margin-bottom:.25rem}
+.callout-warn {background:var(--cream-deep);border-left:4px solid var(--brown)}
+.callout-warn ul {margin:.3rem 0 0 1.1rem;padding:0}

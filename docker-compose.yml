@@ -1,0 +1,125 @@
+# MaintiDoc — déploiement complet (étape 4).
+#
+#   docker compose up -d --build              api, interface, serveur MCP
+#   docker compose --profile bot up -d        + bot Telegram (TELEGRAM_BOT_TOKEN requis)
+#   docker compose --profile eval up -d       + MLflow (suivi des évaluations, phase 5)
+#
+# Ollama n'est PAS dans Docker : il tourne sur la machine hôte (`ollama serve`, avec
+# qwen2.5:7b et qwen2.5vl:3b) et utilise directement son GPU. Les conteneurs le joignent
+# via host.docker.internal (modifiable avec MAINTIDOC_OLLAMA_URL_DOCKER dans .env).
+#
+# Les secrets sont lus dans .env (voir .env.example) et ne sont transmis qu'aux services
+# qui en ont besoin. Seuls l'interface (8501) et l'API (8080) sont exposés ; le serveur
+# MCP reste sur le réseau interne.
+name: maintidoc
+
+x-app-image: &app-image
+  build: .
+  image: maintidoc:latest
+  restart: unless-stopped
+  extra_hosts:
+    - "host.docker.internal:host-gateway"   # accès à l'Ollama local (nécessaire sous Linux)
+
+x-app-volumes: &app-volumes
+  - ./data:/app/data                  # corpus, base de maintenance, checkpoints
+  - ./chroma_db:/app/chroma_db        # index vectoriel
+  - ./logs:/app/logs                  # journal d'audit
+  # Modèles Hugging Face (BGE-M3, reranker, CLIP, BLIP). Avec MAINTIDOC_HF_CACHE dans .env,
+  # les conteneurs réutilisent le cache de la machine (aucun téléchargement) ; sinon, un
+  # volume Docker, rempli au premier lancement.
+  - ${MAINTIDOC_HF_CACHE:-models}:/models/huggingface
+
+x-backend-env: &backend-env
+  MAINTIDOC_OLLAMA_URL: ${MAINTIDOC_OLLAMA_URL_DOCKER:-http://host.docker.internal:11434}
+  MAINTIDOC_MCP_URL: http://mcp-server:8000/mcp
+  MAINTIDOC_MCP_TRANSPORT: streamable-http
+  MAINTIDOC_MCP_AUTOSTART: "0"
+  MAINTIDOC_APPROVAL_SECRET: ${MAINTIDOC_APPROVAL_SECRET:?définir MAINTIDOC_APPROVAL_SECRET dans .env}
+  MAINTIDOC_MCP_SERVICE_KEY: ${MAINTIDOC_MCP_SERVICE_KEY:?définir MAINTIDOC_MCP_SERVICE_KEY dans .env}
+  MAINTIDOC_DEMO_PASSWORD: ${MAINTIDOC_DEMO_PASSWORD:-}
+  MAINTIDOC_BUDGET_SECONDS: ${MAINTIDOC_BUDGET_SECONDS:-60}
+  MAINTIDOC_LLM_MODEL: ${MAINTIDOC_LLM_MODEL:-qwen2.5:7b}
+  MAINTIDOC_VLM_MODEL: ${MAINTIDOC_VLM_MODEL:-qwen2.5vl:3b}
+
+services:
+  mcp-server:
+    <<: *app-image
+    command: ["python", "-m", "maintidoc.mcp_server", "--transport", "streamable-http"]
+    environment:
+      <<: *backend-env
+      MAINTIDOC_MCP_HOST: 0.0.0.0
+      MAINTIDOC_MCP_PORT: "8000"
+    volumes: *app-volumes
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  api:
+    <<: *app-image
+    command: ["python", "-m", "maintidoc.main", "api", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      <<: *backend-env
+      MAINTIDOC_API_SECRET: ${MAINTIDOC_API_SECRET:?définir MAINTIDOC_API_SECRET dans .env}
+      MAINTIDOC_BOT_KEY: ${MAINTIDOC_BOT_KEY:-}
+      MAINTIDOC_QUOTA_PER_HOUR: ${MAINTIDOC_QUOTA_PER_HOUR:-30}
+      MAINTIDOC_MAX_CONCURRENT: ${MAINTIDOC_MAX_CONCURRENT:-1}
+    volumes: *app-volumes
+    ports:
+      - "8080:8080"
+    depends_on:
+      mcp-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # L'interface ne reçoit aucun secret : elle n'accède qu'à l'API.
+  streamlit:
+    <<: *app-image
+    command: ["streamlit", "run", "app/streamlit_app.py", "--server.address", "0.0.0.0",
+              "--server.port", "8501", "--server.headless", "true"]
+    environment:
+      MAINTIDOC_API_URL: http://api:8080
+      MAINTIDOC_BUDGET_SECONDS: ${MAINTIDOC_BUDGET_SECONDS:-60}
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  bot:
+    <<: *app-image
+    profiles: ["bot"]
+    command: ["python", "-m", "maintidoc.main", "bot"]
+    environment:
+      MAINTIDOC_API_URL: http://api:8080
+      MAINTIDOC_BOT_KEY: ${MAINTIDOC_BOT_KEY:-}            # le bot refuse de démarrer sans
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      MAINTIDOC_BUDGET_SECONDS: ${MAINTIDOC_BUDGET_SECONDS:-60}
+    depends_on:
+      api:
+        condition: service_healthy
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:latest
+    profiles: ["eval"]
+    restart: unless-stopped
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000",
+              "--backend-store-uri", "sqlite:////mlflow/mlflow.db",
+              "--artifacts-destination", "/mlflow/artifacts"]
+    volumes:
+      - mlflow:/mlflow
+    ports:
+      - "5000:5000"
+
+volumes:
+  models:
+  mlflow:

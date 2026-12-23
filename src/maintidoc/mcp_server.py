@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import os
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -34,17 +35,33 @@ mcp = FastMCP(
 store = MaintenanceStore()
 
 
+def _http_request(ctx: Context | None):
+    if ctx is None:
+        return None
+    try:
+        return ctx.request_context.request
+    except Exception:
+        return None
+
+
 def _caller(ctx: Context | None = None) -> str:
-    """Identité issue de l'en-tête HTTP ou de l'environnement stdio."""
-    if ctx is not None:
-        try:
-            request = ctx.request_context.request
-            if request:
-                user_id = request.headers.get("x-maintidoc-user-id")
-                if user_id:
-                    return user_id
-        except Exception:
-            pass
+    """Identité issue de l'en-tête HTTP ou de l'environnement stdio.
+
+    En HTTP, si MAINTIDOC_MCP_SERVICE_KEY est définie (déploiement Docker), l'en-tête
+    d'identité n'est accepté que s'il est accompagné de cette clé : seule l'API, qui a
+    authentifié l'utilisateur, peut parler au serveur MCP au nom de quelqu'un.
+    """
+    request = _http_request(ctx)
+    if request:
+        expected = os.getenv("MAINTIDOC_MCP_SERVICE_KEY")
+        if expected and not hmac.compare_digest(
+            request.headers.get("x-maintidoc-service-key", ""), expected
+        ):
+            log_event("mcp_access_denied", reason="service_key")
+            raise AuthorizationError("Appel MCP refusé : clé de service absente ou invalide.")
+        user_id = request.headers.get("x-maintidoc-user-id")
+        if user_id:
+            return user_id
     return os.getenv("MAINTIDOC_MCP_USER_ID", "anonymous")
 
 

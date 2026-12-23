@@ -1,7 +1,7 @@
 """Pipeline de réponse structurée de MaintiDoc (étapes 2 et 3).
 
     accès -> garde-fou de rôle -> preuves (RRF + reranking) -> quarantaine des injections
-          -> VLM si photo -> réponse JSON (answer_v2) -> vérification des citations
+          -> VLM si photo -> réponse JSON (answer_v3) -> vérification des citations
           -> vérification « la preuve soutient l'affirmation » (evidence_check_v2)
           -> AnswerResult (réponse + preuves + observation + versions)
 
@@ -47,6 +47,7 @@ from maintidoc.config import (
 )
 from maintidoc.corpus import normalize_groups
 from maintidoc.guardrails import QUARANTINE_NOTE, find_injection, wrap
+from maintidoc.presentation import display_excerpt
 from maintidoc.prompts import load_prompt
 from maintidoc.retrieval import RetrievalOutput, retrieve_evidence
 from maintidoc.schemas import (
@@ -216,6 +217,7 @@ def to_evidence(retrieval: RetrievalOutput) -> list[Evidence]:
             retrievers=list(c.retrievers),
             rrf_score=round(c.rrf_score, 5),
             rerank_score=c.rerank_score,
+            document_title=str(m.get("document_title") or ""),
         ))
     return evidence
 
@@ -229,16 +231,74 @@ CONTENT_LABELS = {
 
 
 def format_evidence(evidence: list[Evidence]) -> str:
-    """Chaque preuve dans une balise <document> : un cadre de données, pas d'instructions."""
+    """Chaque preuve dans une balise <document> : un cadre de données, pas d'instructions.
+
+    La légende BLIP (anglais, souvent hors sujet) sert à l'indexation des figures :
+    elle n'est pas transmise au modèle.
+    """
     return "\n\n".join(
         wrap(
             "document",
-            e.text[:EVIDENCE_CHARS],
+            display_excerpt({"content_type": e.content_type, "text": e.text})[:EVIDENCE_CHARS],
             ref=e.ref,
-            source=e.label,
+            title=e.document_title or e.document_id,
+            page=str(e.page),
             type=CONTENT_LABELS.get(e.content_type, e.content_type),
         )
         for e in evidence
+    )
+
+
+HISTORY_LINES = 5
+
+# Consignes de sécurité du manuel (« ATTENTION : … arrêtez … ») et symptômes reconnus.
+_SAFETY_NOTICE = re.compile(r"ATTENTION\s*:\s*(.{10,400}?)(?=\s*ATTENTION\b|\s\d+\.\s|$)", re.IGNORECASE)
+_STOP_WORDS = re.compile(r"\barr[êe]t\w*|\bcoup\w* (l'|l’)?alimentation|\bconsign\w*", re.IGNORECASE)
+SAFETY_SYMPTOMS = ("bruit", "vibr", "fuite", "surchauff", "bulle", "fumée", "odeur", "étincel")
+
+
+def find_safety_notice(question: str, evidence: list[Evidence]) -> tuple[Evidence, str] | None:
+    """Première consigne d'arrêt des preuves textuelles qui porte sur le symptôme décrit."""
+    symptoms = [s for s in SAFETY_SYMPTOMS if s in question.lower()]
+    if not symptoms:
+        return None
+    for e in evidence:
+        if e.content_type not in ("text", "table"):
+            continue
+        for match in _SAFETY_NOTICE.finditer(" ".join(e.text.split())):
+            notice = match.group(1).strip()
+            lowered = notice.lower()
+            if _STOP_WORDS.search(notice) and any(s in lowered for s in symptoms):
+                return e, notice[0].upper() + notice[1:]
+    return None
+
+
+def apply_safety_first(
+    question: str, evidence: list[Evidence], text: str, cited: list[Evidence]
+) -> tuple[str, list[Evidence]]:
+    """Garantit que la consigne d'arrêt du manuel ouvre la réponse (règle non laissée au modèle)."""
+    found = find_safety_notice(question, evidence)
+    if found is None:
+        return text, cited
+    source, notice = found
+    if source in cited and notice[:40].lower() in text.lower():
+        return text, cited
+    prefix = f"**Sécurité d'abord** : {notice} [{source.label}]"
+    return f"{prefix}\n\n{text}", cited + ([source] if source not in cited else [])
+
+
+def format_history_block(history: list[dict] | None) -> str:
+    """Historique MCP de l'équipement : un contexte, pas une source documentaire."""
+    if not history:
+        return "Aucun historique d'intervention transmis."
+    body = "\n".join(
+        f"- {item.get('event_date', '?')} — {item.get('action', 'Intervention')} : "
+        f"{item.get('description', '')}"
+        for item in history[:HISTORY_LINES]
+    )
+    return (
+        "HISTORIQUE DE L'ÉQUIPEMENT (interventions passées, issues de l'outil MCP ; "
+        "ce n'est pas une source documentaire) :\n" + wrap("historique", body)
     )
 
 
@@ -260,6 +320,28 @@ REF_PATTERN = re.compile(r"\[(E\d+)\]")
 # Groupe de références : [E1], [E1, E2], [E1; E3]...
 REF_GROUP_PATTERN = re.compile(r"\[\s*(E\d+(?:\s*[,;]\s*E\d+)*)\s*\]")
 _REF_ID = re.compile(r"E\d+")
+
+
+_OBSERVATION_PREFIX = re.compile(r"(?im)^(\s*[-*]?\s*)\**observation visuelle\**\s*:\s*(\w?)")
+_HISTORY_LINE = re.compile(r"(?im)^(\s*[-*]?\s*\**historique\**\s*:.*)$")
+_ACTION_LINE = re.compile(
+    r"(?im)^\s*[-*]?\s*\**(?:action (?:conseillée|proposée|recommandée)|proposé|proposition)\**\s*:.*$\n?"
+)
+
+
+def clean_model_text(text: str, *, has_photo: bool, has_action: bool) -> str:
+    """Corrige les écarts fréquents d'un petit modèle aux règles du prompt answer_v3.
+
+    - sans photo, « Observation visuelle : » n'a pas lieu d'être (le texte est gardé) ;
+    - la phrase « Historique : » ne cite aucune preuve (l'historique n'est pas une source) ;
+    - l'action proposée, affichée à part, n'est pas répétée dans le texte.
+    """
+    if not has_photo:
+        text = _OBSERVATION_PREFIX.sub(lambda m: m.group(1) + m.group(2).upper(), text)
+    text = _HISTORY_LINE.sub(lambda m: re.sub(r"\s*" + REF_GROUP_PATTERN.pattern, "", m.group(1)), text)
+    if has_action:
+        text = _ACTION_LINE.sub("", text)
+    return text.strip()
 
 
 def check_citations(llm_answer: LLMAnswer, evidence: list[Evidence]) -> tuple[list[Evidence], list[str], str]:
@@ -360,12 +442,14 @@ def compose_answer(
     *,
     llm: StructuredLLM,
     max_calls: int = 2,
+    history: list[dict] | None = None,
 ) -> DraftAnswer:
-    """Génère la réponse JSON (answer_v2) puis ne garde que les citations vérifiables."""
+    """Génère la réponse JSON (answer_v3) puis ne garde que les citations vérifiables."""
     prompt = load_prompt("answer")
     user = prompt.render_user(
         question=question,
         observation_block=format_observation(observation),
+        history_block=format_history_block(history),
         evidence=format_evidence(evidence),
     )
     try:
@@ -388,8 +472,13 @@ def compose_answer(
             error=str(exc),
         )
 
+    llm_answer = llm_answer.model_copy(update={"answer": clean_model_text(
+        llm_answer.answer, has_photo=observation is not None, has_action=bool(llm_answer.proposed_action),
+    )})
     cited, dropped, text = check_citations(llm_answer, evidence)
     status = llm_answer.status
+    if status == "answered" and cited:
+        text, cited = apply_safety_first(question, evidence, text, cited)
     uncertainties = list(llm_answer.uncertainties)
     if dropped:
         uncertainties.append(

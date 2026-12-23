@@ -12,7 +12,7 @@ Ordre (cahier des charges §6) :
         │                                                              │
     get_history (MCP, si nécessaire)                                   │
         │                                                              │
-    build_answer (answer_v2) ─> evidence_check (evidence_check_v2)     │
+    build_answer (answer_v3) ─> evidence_check (evidence_check_v2)     │
         │                         └─(clarification nécessaire)─> clarify
     verify_warranty (agent garantie, si nécessaire)                    │
         │                                                              │
@@ -62,6 +62,7 @@ from maintidoc.audit import log_event
 from maintidoc.config import EVIDENCE_LLM_CHECK, LLM_MODEL, RERANKER_MODE, VLM_MODEL
 from maintidoc.guardrails import sanitize_records
 from maintidoc.mcp_client import MaintenanceMCPClient
+from maintidoc.presentation import fix_elisions, sources_line, strip_citations
 from maintidoc.multi_agent import orchestrator_synthesize
 from maintidoc.prompts import load_prompt, render
 from maintidoc.schemas import (
@@ -126,7 +127,7 @@ def _default_warranty_agent(equipment_id: str) -> dict[str, Any]:
 
 
 def _make_title(equipment_id: str, question: str) -> str:
-    """Titre du ticket selon le gabarit versionné prompts/ticket_draft_v1.yaml."""
+    """Titre du ticket selon le gabarit versionné prompts/ticket_draft_v2.yaml."""
     template = load_prompt("ticket_draft")
     normalized = question.lower()
     subject = template.extra["default_subject"]
@@ -178,6 +179,24 @@ def _format_troubleshooting(answer: Answer) -> str:
     if answer.clarification_question:
         parts.append(f"**Question de clarification** : {answer.clarification_question}")
     return "\n\n".join(parts)
+
+
+def _ticket_diagnosis(state: MaintenanceState) -> tuple[str, str]:
+    """Diagnostic du ticket : la réponse sourcée seule, citations listées une fois.
+
+    La synthèse (`diagnosis`) contient déjà garantie et historique : le gabarit du
+    ticket les ajoute lui-même, on ne la réutilise donc pas ici.
+    """
+    if not state.get("answer"):
+        return "Aucun diagnostic documentaire disponible.", "aucune"
+    answer = Answer(**state["answer"])
+    evidence = state.get("evidence", [])
+    cited_keys = {(c.document_id, c.page, c.element_id) for c in answer.citations}
+    cited = [e for e in evidence if (e["document_id"], e["page"], e["element_id"]) in cited_keys]
+    parts = [strip_citations(answer.answer, evidence)]
+    if answer.uncertainties:
+        parts.append("Incertitudes :\n" + "\n".join(f"- {u}" for u in answer.uncertainties))
+    return "\n\n".join(parts), sources_line(cited) or "aucune"
 
 
 def build_workflow_graph(
@@ -396,6 +415,7 @@ def build_workflow_graph(
         draft = compose_answer(
             state["question"], evidence, observation,
             llm=llm_for(state), max_calls=min(2, model_left(state)),
+            history=state.get("equipment_history"),
         )
         return {
             "draft": _draft_to_state(draft),
@@ -442,7 +462,7 @@ def build_workflow_graph(
                 result = warranty_agent(equipment_id)
                 return {
                     "usage": usage,
-                    "warranty_result": result.get("answer", ""),
+                    "warranty_result": fix_elisions(result.get("answer", "")),
                     "specialist_tool_calls": result.get("tool_calls", []),
                     "specialist_tool_results": result.get("tool_results", []),
                     "tool_trace": ["verify_equipment_warranty"],
@@ -537,12 +557,13 @@ def build_workflow_graph(
         ]
         history_text = "\n".join(history_lines) or "- Aucun historique disponible."
         title = _make_title(state["equipment_id"], state["question"])
-        diagnosis = state.get("diagnosis", "Aucun diagnostic documentaire disponible.")
+        diagnosis, sources = _ticket_diagnosis(state)
         warranty = state.get("warranty_result", "Garantie non vérifiée.")
         description = render(
             load_prompt("ticket_draft").extra["description"],
             question=state["question"],
             diagnosis=diagnosis,
+            sources=sources,
             warranty=warranty,
             history=history_text,
         ).rstrip("\n")

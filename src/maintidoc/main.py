@@ -11,6 +11,11 @@ Usage :
     uv run python -m maintidoc.main agent "votre question"        (agent LangChain)
     uv run python -m maintidoc.main workflow "question" [--equipment ID] [--photo p.jpg]
                                      [--approve | --reject]       (graphe LangGraph, étape 3)
+    uv run python -m maintidoc.main api [--host H] [--port P]    (API FastAPI, étape 4)
+    uv run python -m maintidoc.main bot                           (bot Telegram, étape 4)
+    uv run python -m maintidoc.main set-password <utilisateur>    (mot de passe de connexion)
+    uv run python -m maintidoc.main link-telegram <telegram_id> <utilisateur>
+    uv run python -m maintidoc.main unlink-telegram <telegram_id>
 
 Option commune : --user <id> (défaut tech-demo). Les groupes documentaires de
 l'utilisateur sont lus dans la base de maintenance et limitent la recherche.
@@ -185,6 +190,66 @@ def cmd_workflow() -> None:
         print(f"Sécurité : {', '.join(state['security_events'])}")
 
 
+def cmd_api() -> None:
+    import os
+
+    import uvicorn
+
+    from maintidoc.api import create_app
+
+    host = _pop_option("--host", os.getenv("MAINTIDOC_API_HOST", "127.0.0.1"))
+    port = int(_pop_option("--port", os.getenv("MAINTIDOC_API_PORT", "8080")))
+    uvicorn.run(create_app(), host=host, port=port)
+
+
+def cmd_bot() -> None:
+    from maintidoc.telegram_bot import run
+
+    run()
+
+
+def cmd_set_password() -> None:
+    import getpass
+    import os
+
+    from maintidoc.maintenance_store import MaintenanceStore
+
+    if len(sys.argv) < 3:
+        print("Usage : set-password <utilisateur>   (ou MAINTIDOC_NEW_PASSWORD pour un script)")
+        sys.exit(1)
+    password = os.getenv("MAINTIDOC_NEW_PASSWORD") or getpass.getpass("Nouveau mot de passe : ")
+    try:
+        MaintenanceStore().set_password(sys.argv[2], password)
+    except (LookupError, ValueError) as exc:
+        print(exc)
+        sys.exit(1)
+    print(f"Mot de passe enregistré pour {sys.argv[2]}.")
+
+
+def cmd_link_telegram() -> None:
+    from maintidoc.maintenance_store import MaintenanceStore
+
+    if len(sys.argv) < 4 or not sys.argv[2].isdigit():
+        print("Usage : link-telegram <telegram_id numérique> <utilisateur>")
+        sys.exit(1)
+    try:
+        MaintenanceStore().link_telegram(int(sys.argv[2]), sys.argv[3])
+    except LookupError as exc:
+        print(exc)
+        sys.exit(1)
+    print(f"Compte Telegram {sys.argv[2]} associé à {sys.argv[3]}.")
+
+
+def cmd_unlink_telegram() -> None:
+    from maintidoc.maintenance_store import MaintenanceStore
+
+    if len(sys.argv) < 3 or not sys.argv[2].isdigit():
+        print("Usage : unlink-telegram <telegram_id>")
+        sys.exit(1)
+    MaintenanceStore().unlink_telegram(int(sys.argv[2]))
+    print(f"Association du compte Telegram {sys.argv[2]} supprimée.")
+
+
 def _as_result(data: dict):
     from maintidoc.schemas import AnswerResult
 
@@ -200,6 +265,11 @@ COMMANDS = {
     "rag": cmd_rag,
     "agent": cmd_agent,
     "workflow": cmd_workflow,
+    "api": cmd_api,
+    "bot": cmd_bot,
+    "set-password": cmd_set_password,
+    "link-telegram": cmd_link_telegram,
+    "unlink-telegram": cmd_unlink_telegram,
 }
 
 

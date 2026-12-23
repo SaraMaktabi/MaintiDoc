@@ -94,3 +94,21 @@ LLM_CONTEXT = int(os.getenv("MAINTIDOC_LLM_CONTEXT", "8192"))        # fenêtre 
 # Journal d'audit : métadonnées seulement ; contenu brut uniquement si MAINTIDOC_LOG_CONTENT=1.
 AUDIT_LOG = Path(os.getenv("MAINTIDOC_AUDIT_LOG", ROOT / "logs" / "audit.jsonl"))
 AUDIT_LOG_CONTENT = os.getenv("MAINTIDOC_LOG_CONTENT", "0") == "1"
+
+# ---------- Étape 4 : API, bot, déploiement ----------
+# Secret de signature des jetons d'accès de l'API (≥ 32 caractères, dans .env, jamais dans Git).
+API_SECRET_ENV = "MAINTIDOC_API_SECRET"
+API_TOKEN_TTL_MIN = int(os.getenv("MAINTIDOC_API_TOKEN_TTL_MIN", "480"))     # une journée de poste
+API_URL = os.getenv("MAINTIDOC_API_URL", "http://127.0.0.1:8080")             # utilisé par Streamlit et le bot
+# Quota par utilisateur (cahier des charges §9) et limites d'entrée.
+QUOTA_REQUESTS_PER_HOUR = int(os.getenv("MAINTIDOC_QUOTA_PER_HOUR", "30"))
+MAX_PHOTO_BYTES = int(os.getenv("MAINTIDOC_MAX_PHOTO_MB", "8")) * 1024 * 1024
+MAX_QUESTION_CHARS = int(os.getenv("MAINTIDOC_MAX_QUESTION_CHARS", "2000"))
+# Plafond de demandes traitées en même temps (GPU / CPU partagé).
+MAX_CONCURRENT_REQUESTS = int(os.getenv("MAINTIDOC_MAX_CONCURRENT", "1"))
+# Checkpoints LangGraph persistants : un brouillon en attente survit à un redémarrage.
+WORKFLOW_CHECKPOINT_DB = Path(os.getenv("MAINTIDOC_CHECKPOINT_DB", DATA_DIR / "workflow_checkpoints.db"))
+# Clé de service du bot Telegram auprès de l'API, et clé partagée API → serveur MCP.
+BOT_SERVICE_KEY_ENV = "MAINTIDOC_BOT_KEY"
+MCP_SERVICE_KEY_ENV = "MAINTIDOC_MCP_SERVICE_KEY"
+UPLOADS_DIR = DATA_DIR / "uploads"

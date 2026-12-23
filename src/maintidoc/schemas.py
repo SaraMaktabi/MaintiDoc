@@ -91,6 +91,7 @@ class Evidence(BaseModel):
     retrievers: list[str] = Field(default_factory=list)   # semantic, lexical, clip_text, clip_photo
     rrf_score: float = 0.0
     rerank_score: float | None = None
+    document_title: str = ""                  # titre lisible (manifeste), transmis au modèle
 
     @property
     def label(self) -> str:

@@ -29,7 +29,7 @@ Le système ne pilote aucun équipement et ne remplace pas un technicien habilit
 - Recherche fusionnée par **Reciprocal Rank Fusion** : sémantique (BGE-M3), lexicale, CLIP texte → figure et CLIP photo → figure ([`retrieval.py`](src/maintidoc/retrieval.py)).
 - **Reranking** des 20 meilleurs candidats par `BAAI/bge-reranker-v2-m3` (`MAINTIDOC_RERANKER=none|base|finetuned`).
 - **Modèle vision-langage** Qwen2.5-VL via Ollama ([`vlm.py`](src/maintidoc/vlm.py)) : la photo du technicien est décrite (voyants, plaque, texte visible), comparée à la figure retrouvée, sans diagnostic. `qwen2.5vl:3b` par défaut (CPU) ; `MAINTIDOC_VLM_MODEL=qwen2.5vl:7b` avec un GPU.
-- **Prompts versionnés** dans [`prompts/`](prompts/) : `answer_v2`, `visual_analysis_v1`, `evidence_check_v2`, `ticket_draft_v1`, `orchestrator_plan_v1` (+ prompts des agents ; les versions v1 restent pour comparaison).
+- **Prompts versionnés** dans [`prompts/`](prompts/) : `answer_v3`, `visual_analysis_v1`, `evidence_check_v2`, `ticket_draft_v2`, `orchestrator_plan_v1` (+ prompts des agents ; les versions précédentes restent pour comparaison). `answer_v3` reçoit le titre du document et l'historique de l'équipement (contexte non citable) ; une consigne d'arrêt du manuel liée au symptôme ouvre toujours la réponse (règle déterministe, `answering.apply_safety_first`).
 - **Sortie Pydantic** ([`schemas.py`](src/maintidoc/schemas.py)) : `status` (`answered`, `needs_clarification`, `abstained`), `answer`, `citations` (document, page, élément), `uncertainties`, `clarification_question`, `proposed_action`.
 - **Vérification des preuves** ([`answering.py`](src/maintidoc/answering.py)) : le LLM ne cite que des preuves E1…En réellement transmises ; une référence inventée est retirée ; sans citation valide → abstention ; un second appel (`evidence_check_v2`) signale les affirmations non soutenues et les contradictions (`MAINTIDOC_EVIDENCE_LLM_CHECK=0` pour le désactiver).
 - **Incertitude** : abstention sans groupe d'accès, pour une demande hors rôle (pilotage, contournement de sécurité) ou sans preuve pertinente ; clarification si la photo est illisible, l'équipement non identifiable ou les sources contradictoires.
@@ -44,6 +44,17 @@ Le système ne pilote aucun équipement et ne remplace pas un technicien habilit
 - **Journal d'audit** ([`audit.py`](src/maintidoc/audit.py)) : métadonnées uniquement (utilisateur, outils, statut, budget, refus, injections) dans `logs/audit.jsonl`.
 - Détails : [`docs/STAGE3_WORKFLOW.md`](docs/STAGE3_WORKFLOW.md).
 
+### Étape 4 — API, bot, déploiement
+
+- **API FastAPI** ([`api.py`](src/maintidoc/api.py)) : connexion par mot de passe (empreinte PBKDF2) et jeton JWT ; l'identité vient **uniquement** du jeton. Question avec photo, progression en direct, historique et tickets via MCP, brouillon, approbation liée à l'empreinte exacte, base documentaire. Documentation interactive sur `http://localhost:8080/docs`.
+- **Contrôles** : un fil de workflow n'est visible que de son auteur ; quota par utilisateur (30 demandes/heure), plafond de demandes simultanées (GPU/CPU partagé), limites de taille (question, photo, PDF), blocage après 5 échecs de connexion.
+- **Checkpoints LangGraph persistants** (SQLite) : un brouillon en attente survit à un redémarrage de l'API.
+- **Interface Streamlit** : page de connexion, puis uniquement des appels à l'API.
+- **Bot Telegram** ([`telegram_bot.py`](src/maintidoc/telegram_bot.py)) : `/start`, `/equipment`, `/ask`, `/analyze` (photo + légende), `/history`, `/tickets`, `/create_ticket`, `/approve`, `/cancel` ; seuls les comptes Telegram associés à un utilisateur sont acceptés.
+- **Docker Compose** : API, interface, serveur MCP (+ bot et MLflow en option) ; Ollama reste installé sur la machine ; secrets transmis seulement aux services qui en ont besoin ; serveur MCP joignable uniquement par l'API (clé de service).
+- **CI GitHub Actions** : tests, audit des dépendances (`pip-audit`), recherche de secrets (`gitleaks`), construction de l'image.
+- Détails : [`docs/STAGE4_DEPLOIEMENT.md`](docs/STAGE4_DEPLOIEMENT.md).
+
 ## Architecture
 
 ```text
@@ -53,9 +64,62 @@ config/corpus.yaml -> PDF -> texte/tableaux/images -> nœuds LlamaIndex (+ méta
                                       |-> embeddings CLIP -> collection images
 
 Question/photo -> recherche -> contexte sourcé -> Qwen via Ollama
+
+Streamlit ─┐                     ┌─> workflow LangGraph (checkpoints SQLite) ─> Ollama
+           ├─> API FastAPI (JWT) ┤
+Telegram ──┘                     └─> serveur MCP (clé de service) ─> base de maintenance
 ```
 
 ## Installation et lancement
+
+### Option A — Docker (de zéro à la démonstration)
+
+Prérequis : Docker Desktop (ou Docker Engine + Compose v2), ~10 Go d'espace disque, et **Ollama installé sur la machine** (il n'est pas dans Docker) :
+
+```powershell
+ollama pull qwen2.5:7b
+ollama pull qwen2.5vl:3b
+ollama serve          # si Ollama ne tourne pas déjà en arrière-plan
+```
+
+```powershell
+git clone https://github.com/SaraMaktabi/MaintiDoc.git
+cd MaintiDoc
+Copy-Item .env.example .env
+# Générer une valeur par secret (4 fois) et les coller dans .env :
+#   MAINTIDOC_APPROVAL_SECRET, MAINTIDOC_API_SECRET, MAINTIDOC_BOT_KEY, MAINTIDOC_MCP_SERVICE_KEY
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+# Mot de passe des comptes de démonstration, et délai adapté à un CPU :
+#   MAINTIDOC_DEMO_PASSWORD=...      MAINTIDOC_BUDGET_SECONDS=900
+
+docker compose up -d --build        # api, interface, serveur MCP
+docker compose ps                   # attendre « healthy »
+```
+
+Les conteneurs joignent l'Ollama de la machine via `host.docker.internal:11434`. Sous Linux, Ollama doit écouter sur toutes les interfaces (`OLLAMA_HOST=0.0.0.0 ollama serve`) ; une autre adresse se règle avec `MAINTIDOC_OLLAMA_URL_DOCKER` dans `.env`.
+
+Le corpus (`data/`) et l'index (`chroma_db/`) sont montés depuis le dossier du projet. S'ils sont absents :
+
+```powershell
+docker compose exec api python -m maintidoc.main extract
+docker compose exec api python -m maintidoc.main index
+```
+
+Puis :
+
+- interface : `http://localhost:8501` (se connecter avec `tech-demo` et le mot de passe choisi) ;
+- API et documentation : `http://localhost:8080/docs`.
+
+Les modèles Hugging Face (BGE-M3, CLIP, BLIP, reranker, ~5 Go) sont téléchargés au premier usage dans le volume `models`. Ollama tournant sur la machine, il utilise directement sa carte graphique si elle est disponible.
+
+**Bot Telegram** (optionnel) :
+
+1. créer un bot avec [@BotFather](https://t.me/BotFather) et copier son jeton dans `.env` (`TELEGRAM_BOT_TOKEN=...`) ;
+2. associer votre compte Telegram (envoyez `/start` au bot pour connaître votre identifiant) :
+   `docker compose exec api python -m maintidoc.main link-telegram <telegram_id> tech-demo` ;
+3. `docker compose --profile bot up -d`.
+
+### Option B — installation locale (développement)
 
 À partir de la racine du projet :
 
@@ -69,8 +133,14 @@ uv run python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 uv run python -m maintidoc.main extract   # si data/extracted.json est absent
 uv run python -m maintidoc.main index     # reconstruit chroma_db/ (non versionné)
-uv run streamlit run app/streamlit_app.py
+
+# Étape 4 : compléter .env (MAINTIDOC_API_SECRET, MAINTIDOC_DEMO_PASSWORD, voir .env.example)
+uv run python -m maintidoc.main api       # terminal 1 : API sur http://localhost:8080
+uv run streamlit run app/streamlit_app.py # terminal 2 : interface (appelle l'API)
+uv run python -m maintidoc.main bot       # optionnel : bot Telegram (TELEGRAM_BOT_TOKEN, MAINTIDOC_BOT_KEY)
 ```
+
+Le serveur MCP est démarré automatiquement par l'API au premier appel.
 
 `chroma_db/` n'est plus suivi par Git : l'index est régénéré localement avec la commande `index`.
 
@@ -86,9 +156,9 @@ ollama pull qwen2.5vl:3b      # analyse des photos (étape 2)
 
 Le reranker `BAAI/bge-reranker-v2-m3` (≈ 2,2 Go) est téléchargé depuis Hugging Face au premier usage.
 
-Dans l'application : choisir l'utilisateur (ses groupes documentaires s'affichent), éventuellement ajouter un PDF (identifiant, type d'équipement, groupes), cliquer sur **Extraire** puis **Indexer**, et poser une question.
+Dans l'application : se connecter, choisir le mode et l'équipement, poser une question (photo jointe avec le bouton +). La page **Base documentaire** permet d'ajouter un PDF puis de reconstruire l'index (groupe `maintenance`).
 
-Utilisateurs de démonstration : `tech-demo` (groupes `maintenance`, `lecture`), `readonly-demo` (`lecture`), `no-access-demo` (aucun groupe : aucun document visible).
+Utilisateurs de démonstration : `tech-demo` (groupes `maintenance`, `lecture` ; deux pompes), `readonly-demo` (`lecture` ; une pompe, consultation seule), `no-access-demo` (aucun groupe : aucun document visible). Leur mot de passe initial est `MAINTIDOC_DEMO_PASSWORD` ; le changer avec `uv run python -m maintidoc.main set-password <utilisateur>`.
 
 Commandes CLI :
 
@@ -101,6 +171,8 @@ uv run python -m maintidoc.main rag "Quelle est la puissance de la pompe ADH 140
 uv run python -m maintidoc.main agent "Quelle est la puissance de la pompe ADH 140 ?"
 uv run python -m maintidoc.main agent --user no-access-demo "Puissance ADH 140 ?"   # refusé
 uv run python -m maintidoc.test_retrieval           # aperçu des éléments retrouvés
+uv run python -m maintidoc.main set-password tech-demo
+uv run python -m maintidoc.main link-telegram 123456789 tech-demo
 ```
 
 ## Vérifications effectuées
@@ -184,7 +256,16 @@ uv run python -m maintidoc.main workflow "La pompe vibre anormalement, que dois-
 uv run python scripts/demo_stage3.py --approve
 ```
 
-Le fine-tuning du reranker et l'évaluation (phase 5, avec le corpus complet), FastAPI, le bot Telegram/Discord et Docker (phase 4) restent à faire.
+Étape 4 réalisée : API FastAPI, interface et bot Telegram clients de l'API, Docker Compose, CI. Conception : [`docs/STAGE4_DEPLOIEMENT.md`](docs/STAGE4_DEPLOIEMENT.md).
+
+Tous les tests (sans Ollama ni modèle, comme en CI) :
+
+```powershell
+uv run python -m unittest tests.test_phase1 tests.test_phase2 tests.test_phase3 tests.test_stage3 tests.test_api tests.test_telegram_bot tests.test_streamlit_ui
+uv run python scripts/audit_deps.py         # vulnérabilités connues des dépendances
+```
+
+Le fine-tuning du reranker et l'évaluation (phase 5, avec le corpus complet) restent à faire.
 
 
 1. Question sur le texte
